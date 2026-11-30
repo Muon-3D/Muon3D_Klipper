@@ -181,7 +181,7 @@ class FakePrinter:
 
     def __init__(self, config_file):
         self.start_args = {'config_file': config_file}
-        self.objects = {}
+        self.objects = {'print_stats': FakePrintStats()}
         self.shutdowns = []
     def get_start_args(self):
         return self.start_args

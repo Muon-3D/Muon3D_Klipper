@@ -167,13 +167,21 @@ class FakeReactor:
         return 100.
 
 
+class FakePrintStats:
+    def __init__(self):
+        self.state = 'standby'
+
+    def get_status(self, eventtime):
+        return {'state': self.state}
+
+
 class FakePrinter:
     config_error = ConfigError
     command_error = CommandError
 
     def __init__(self, config_file):
         self.start_args = {'config_file': config_file}
-        self.objects = {}
+        self.objects = {'print_stats': FakePrintStats()}
         self.shutdowns = []
     def get_start_args(self):
         return self.start_args
