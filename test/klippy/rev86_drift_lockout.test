@@ -1,0 +1,11 @@
+# R2: pressing-direction drift (raw counts falling on this M1-like cell),
+# nothing touching.  Passes only if NO false contact after 30 s.
+DICTIONARY atmega2560.dict
+CONFIG contact_guard.cfg
+
+G28
+G90
+G1 X50 Y50 Z20 F6000
+CONTACT_GUARD_SIMULATE LOAD=0 DURATION=0.5
+CONTACT_GUARD_SIMULATE LOAD=0 DURATION=30 DRIFT=-9000
+ASSERT_GUARD ACTIVE=1 CONTACT=0

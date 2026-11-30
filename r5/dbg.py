@@ -1,0 +1,15 @@
+import os, sys
+sys.path.insert(0, os.path.join('test', 'contact_guard'))
+from test_contact_guard import Rig, replay_motion
+r = Rig(z=0.5)
+replay_motion(r, pos=(50., 50., 0.5))
+r.feed(300000, 1.)
+r.homing_move('z', travel=-10.)
+print('lift_zero', r.guard.lift_zero)
+r.feed(0, 0.2)
+print(r.status(), r.guard.baseline, r.guard.lift_zero)
+r.feed(200000, 0.05)
+print(r.status(), r.guard.contact, r.guard.above_since, r.guard.data_time, r.guard._holdoff_end())
+r.feed(200000, 0.5)
+print(r.status())
+print(r.refused(60,50,0.5))
