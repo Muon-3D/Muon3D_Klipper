@@ -50,6 +50,12 @@ FREE_TEXT_COMMANDS = ('M117', 'M118', 'M23')
 # is out of range (the probe ignores it and reports z_offset_invalid)
 PRINT_STARTS = ('PRINT_START', 'SDCARD_PRINT_FILE', 'M24')
 
+# Read-only commands that block the gcode queue while they sample (about
+# 1 s and 10 s). Mid-print that can starve the motion queue, so a client
+# may start them only when no print is running (print_stats 'printing' or
+# 'paused').
+IDLE_ONLY = ('LOAD_CELL_READ', 'LOAD_CELL_DIAGNOSTIC')
+
 NAME_RE = re.compile(r'^[A-Z0-9_.]+$')
 KEY_RE = re.compile(r'^[A-Z0-9_]+$')
 
@@ -305,6 +311,14 @@ class MuonGuard:
                     from . import probe
                     return False, probe.invalid_z_offset_message(
                         status['z_offset_saved'], self.max_probe_z_offset)
+        elif name in IDLE_ONLY:
+            stats = self.printer.lookup_object('print_stats', None)
+            # no print_stats: cannot tell, so refuse (fail closed)
+            state = (stats.get_status(0.).get('state')
+                     if stats is not None else 'printing')
+            if state in ('printing', 'paused'):
+                return False, ("'%s' is refused while a print is running: "
+                               "it pauses the command queue" % (name,))
         elif name == 'Z_OFFSET_APPLY_PROBE':
             home = self.printer.lookup_object('gcode_move').homing_position
             probe = (self.printer.lookup_object('probe', None)

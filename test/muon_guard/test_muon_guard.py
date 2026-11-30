@@ -279,6 +279,14 @@ class FakeProbe:
         return 0., 0., self.z
 
 
+class FakePrintStats:
+    def __init__(self):
+        self.state = 'standby'
+
+    def get_status(self, eventtime):
+        return {'state': self.state}
+
+
 class Rig:
     """The real dispatch + guard, with fake handlers that record calls."""
     def __init__(self, config_file=OEM_CFG, allow=None, dev=False,
@@ -300,6 +308,8 @@ class Rig:
         self.printer.add_object('configfile', self.cfg)
         self.gm = FakeGcodeMove()
         self.printer.add_object('gcode_move', self.gm)
+        self.print_stats = FakePrintStats()
+        self.printer.add_object('print_stats', self.print_stats)
         self.probe = FakeProbe(0.)
         self.pending_z = None
         self.disk_z_offset = 0.       # the z_offset in the saved config
@@ -1503,6 +1513,46 @@ def test_z_offset_apply_probe_is_bounded():
     rig.probe.z = 1.8
     rig.gm.homing_position[2] = -0.9
     check(rig.client('Z_OFFSET_APPLY_PROBE') is None, "dev mode allows it")
+
+
+def test_load_cell_readouts_are_idle_only():
+    # Read-only, but they block the command queue while sampling, so a
+    # client may start them only when no print is running.
+    for cmd in ('LOAD_CELL_READ', 'LOAD_CELL_DIAGNOSTIC'):
+        for line in (cmd, cmd + ' LOAD_CELL=load_cell'):
+            rig = Rig()
+            check(rig.client(line) is None, "%s allowed when idle" % (line,))
+            check(rig.calls == [line], "%s ran: %r" % (line, rig.calls))
+        for state in ('printing', 'paused'):
+            rig = Rig()
+            rig.print_stats.state = state
+            err = rig.client(cmd)
+            want = ("'%s' is refused while a print is running: it pauses "
+                    "the command queue" % (cmd,))
+            check(err is not None and want in err,
+                  "%s refused while %s: %r" % (cmd, state, err))
+        for state in ('complete', 'cancelled', 'error'):
+            rig = Rig()
+            rig.print_stats.state = state
+            check(rig.client(cmd) is None, "%s allowed after %s" % (cmd, state))
+        rig = Rig()
+        err = rig.client(cmd + ' SAMPLES=5')
+        check(err is not None and 'limited parameters' in err,
+              "%s takes no parameter but LOAD_CELL: %r" % (cmd, err))
+        rig = Rig()
+        del rig.printer.objects['print_stats']
+        check(rig.client(cmd) is not None,
+              "%s refused when print state cannot be read" % (cmd,))
+        rig = Rig(dev=True)
+        rig.print_stats.state = 'printing'
+        check(rig.client(cmd) is None, "dev mode allows %s mid-print" % (cmd,))
+    # calibration writes config and stays off the list
+    for cmd in ('LOAD_CELL_CALIBRATE', 'CALIBRATE_LOAD_CELL'):
+        rig = Rig(allow=core_allow())
+        rig._register(cmd)
+        err = rig.client(cmd)
+        check(err is not None and 'allowlist' in err,
+              "%s is refused: %r" % (cmd, err))
 
 
 def test_babystep_toward_zero_is_always_allowed():
