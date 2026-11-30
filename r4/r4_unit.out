@@ -1,0 +1,24 @@
+STUCK   R4-4 false (drift) latch, motors off, then G28
+        latched=True; G28's _HOME_X G1 Y10 refused='Nozzle is touching the plate: lift Z before moving X or Y'; status={'contact': True, 'load': 104400, 'active': True, 'enabled': True}
+UNSAFE  R4-2 XY 0.2 s after a probe trigger at Z 20, nozzle still on it
+        refused=None status={'contact': False, 'load': 0, 'active': False, 'enabled': True}
+UNSAFE  R4-2b XY 10 ms after the hold-off ends (on_time not yet met)
+        refused=None status={'contact': False, 'load': 300000, 'active': True, 'enabled': True}
+NOREZERO R4-6 M1-shape Z home with samples flowing through the override
+        pending=None status={'contact': True, 'load': 300000, 'active': True, 'enabled': True}
+INFO    R4-7 refusal at macro depth 1, then REZERO
+        rezero_err=None
+INFO    R4-7 refusal at macro depth 2, then REZERO
+        rezero_err='contact_guard: re-zero needs Z homed by G28 since the last position reset, FORCE_MOVE or Z motor off'
+UNSAFE  R4-5 guard starts while pressing 300000
+        status={'contact': False, 'load': 0, 'active': True, 'enabled': True} refused=None
+UNSAFE  R4-3a REZERO while pressing 400000 on a part at Z 30
+        rezero_err=None then XY refused=None status={'contact': False, 'load': 0, 'active': True, 'enabled': True}
+UNSAFE  R4-3b REZERO on a reading at reference_max (cell reads flat)
+        rezero_err=None status={'contact': False, 'load': 0, 'active': True, 'enabled': True}
+INFO    steady 300000 offset, 1.05 mm Z lift
+        status={'contact': False, 'load': 0, 'active': True, 'enabled': True}
+UNSAFE  R4-1a latched 200000, stream silent 1.01 s, XY at Z 0.5
+        refused=None status={'contact': False, 'load': 200000, 'active': False, 'enabled': True}
+UNSAFE  R4-1b sync gives up on a lagging stream and decides on stale data
+        refused=None data_time=10.765 target>=10.800 active=True
