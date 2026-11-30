@@ -1,0 +1,5055 @@
+Starting Klippy...
+Error getting git version: b'fatal: not a git repository: (null)\n'
+Exception on read /mnt/c/Users/jack/kl-no-resonance/klippy/.version: Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/util.py", line 56, in _try_read_file
+    with open(filename, 'r') as f:
+         ~~~~^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/mnt/c/Users/jack/kl-no-resonance/klippy/.version'
+
+Exception on read /proc/device-tree/model: Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/util.py", line 56, in _try_read_file
+    with open(filename, 'r') as f:
+         ~~~~^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/proc/device-tree/model'
+
+Exception on read /sys/class/dmi/id/product_name: Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/util.py", line 56, in _try_read_file
+    with open(filename, 'r') as f:
+         ~~~~^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/sys/class/dmi/id/product_name'
+
+Args: ['./klippy/klippy.py', 'test/klippy/print_start_phase.cfg', '-i', '/tmp/klt-noreson/_test_.gcode', '-o', '_test_output', '-v', '-d', '/mnt/c/Users/jack/kl-dicts-master/atmega2560.dict', '-l', '_test_.log']
+Git version: '?'
+Branch: ?
+Remote: ?
+Tracked URL: ?
+CPU: 16 core AMD Ryzen 7 6800U with Radeon Graphics
+Device: ?
+Linux: Linux version 6.18.40.1-microsoft-standard-WSL2 (root@71c659030f6c) (gcc (GCC) 13.2.0, GNU ld (GNU Binutils) 2.41) #1 SMP PREEMPT_DYNAMIC Fri Jul 31 22:12:15 UTC 2026
+Python: '3.14.7 (main, Aug 15 2026, 07:18:27) [GCC 15.2.0]'
+Start printer at Mon Oct 12 14:29:04 2026 (1791811744.8 52.0)
+===== Config file =====
+[gcode_macro _PRINT_START_MARK]
+description = Emit one machine-readable PRINT_START timing mark (KAN-201)
+variable_seq = 0
+variable_phase = ''
+variable_phase_t = -1.0
+gcode = 
+	{% set phase = params.PHASE|default("")|string|lower %}
+	{% set me = printer["gcode_macro _PRINT_START_MARK"] %}
+	{% set seq = 0 if phase == "start" else me.seq|int(0) + 1 %}
+	{% set t = printer.toolhead.estimated_print_time|float %}
+	
+	{% set ns = namespace(extra="") %}
+	{% for k, v in params|dictsort %}
+	{% if k|upper != "PHASE" %}
+	{% set ns.extra = ns.extra ~ " " ~ k|lower ~ "=" ~ v %}
+	{% endif %}
+	{% endfor %}
+	
+	{% if phase == "resonance" %}
+	{% set fr = printer["gcode_macro FINETUNE_RESONANCE"] %}
+	{% set ns.extra = ns.extra ~ " swept=" ~ fr.last_swept|default(-1)|int(-1) %}
+	{% elif phase == "mesh" %}
+	{% set bm = printer["gcode_macro _BED_MESH_ENSURE"] %}
+	{% set ns.extra = ns.extra ~ " probed=" ~ bm.last_probed|default(-1)|int(-1) %}
+	{% elif phase == "save_config" %}
+	{% set sc = printer["gcode_macro _SAVE_CONFIG_IF_PENDING"] %}
+	{% set ns.extra = ns.extra ~ " wrote=" ~ sc.last_wrote|default(-1)|int(-1) %}
+	{% endif %}
+	
+	{action_respond_info("PRINT_START_MARK seq=" ~ seq ~ " phase=" ~ phase ~ " t=" ~ "%.3f"|format(t) ~ ns.extra)}
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=seq VALUE={seq}
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=phase VALUE='{phase|tojson}'
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=phase_t VALUE={"%.3f"|format(t)}
+
+[gcode_macro _PRINT_START_PHASE_CLEAR]
+description = Say that no PRINT_START is running, in _PRINT_START_MARK.phase
+gcode = 
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=phase VALUE="''"
+
+[gcode_macro _ON_PRINT_ERROR]
+description = What [virtual_sdcard] on_error_gcode runs when a line of a print file raises
+gcode = 
+	_PRINT_START_PHASE_CLEAR
+	{% if 'heaters' in printer %}
+	TURN_OFF_HEATERS
+	{% endif %}
+
+[gcode_macro PRINT_START]
+description = print startup sequence
+gcode = 
+	{% set BED_TEMP = params.BED|default(65)|float %}
+	{% set READY_TEMP = BED_TEMP - 10 %}
+	
+	
+	
+	
+	
+	{% set PREHEAT_EXTRUDER_TEMP = 135 %}
+	{% set EXTRUDER_TEMP = params.EXTRUDER|default(190)|float %}
+	{% set MATERIAL = params.MATERIAL | upper %}
+	
+	
+	
+	
+	SAVE_GCODE_STATE NAME=STATE_PRINT_START
+	
+	
+	
+	_PRINT_START_MARK PHASE=start BED={BED_TEMP} EXTRUDER={EXTRUDER_TEMP} MATERIAL={MATERIAL}
+	
+	BED_MESH_PROFILE LOAD=default
+	
+	SET_PRINT_STATS_INFO TOTAL_LAYER=100 CURRENT_LAYER=0
+	M73 P0
+	LED_SETUP_PROGRESS
+	
+	M107
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	M140 S{BED_TEMP}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	{% set _nws = printer.configfile.settings.nozzle_wipe_smart
+	if 'configfile' in printer
+	and 'nozzle_wipe_smart' in printer.configfile.settings
+	else {} %}
+	{% set _wt = _nws.wipe_temp|default(0)|float %}
+	{% if _wt > 0 %}
+	M104 S{_wt}
+	{% endif %}
+	
+	G28 PARK=0
+	_PRINT_START_MARK PHASE=home
+	
+	M73 P20
+	
+	NOZZLE_WIPE_SMART
+	_PRINT_START_MARK PHASE=wipe
+	
+	M73 P40
+	
+	
+	
+	
+	
+	
+	
+	G28 Z PARK=0 X_OFFSET=-5
+	_PRINT_START_MARK PHASE=home_z
+	
+	M104 S{PREHEAT_EXTRUDER_TEMP}
+	
+	
+	
+	FINETUNE_RESONANCE
+	_PRINT_START_MARK PHASE=resonance
+	
+	M73 P50
+	
+	IF_BED_TEMP_ANTI_OOZE_NOZZLE_DOCK TEMP={READY_TEMP}
+	_PRINT_START_MARK PHASE=dock_pre_mesh
+	
+	TEMPERATURE_WAIT SENSOR="heater_bed" MINIMUM={READY_TEMP}
+	_PRINT_START_MARK PHASE=bed_wait
+	
+	M73 P60
+	
+	G91
+	G0 Z10 F200
+	G90
+	G0 Y60 F7800
+	
+	
+	{% if params.MESH_MIN is defined and params.MESH_MAX is defined %}
+	
+	
+	{% set _min_in = params.MESH_MIN.split(',') %}
+	{% set _max_in = params.MESH_MAX.split(',') %}
+	{% set in_min_x = _min_in[0]|float %}
+	{% set in_min_y = _min_in[1]|float %}
+	{% set in_max_x = _max_in[0]|float %}
+	{% set in_max_y = _max_in[1]|float %}
+	
+	
+	
+	{% set cfg_min_raw = printer.configfile.settings['bed_mesh']['mesh_min'] %}
+	{% set cfg_max_raw = printer.configfile.settings['bed_mesh']['mesh_max'] %}
+	
+	{% if cfg_min_raw is string %}
+	{% set _cfg_min = cfg_min_raw.split(',') %}
+	{% set cfg_min_x = _cfg_min[0]|float %}
+	{% set cfg_min_y = _cfg_min[1]|float %}
+	{% else %}
+	{% set cfg_min_x = cfg_min_raw[0]|float %}
+	{% set cfg_min_y = cfg_min_raw[1]|float %}
+	{% endif %}
+	
+	{% if cfg_max_raw is string %}
+	{% set _cfg_max = cfg_max_raw.split(',') %}
+	{% set cfg_max_x = _cfg_max[0]|float %}
+	{% set cfg_max_y = _cfg_max[1]|float %}
+	{% else %}
+	{% set cfg_max_x = cfg_max_raw[0]|float %}
+	{% set cfg_max_y = cfg_max_raw[1]|float %}
+	{% endif %}
+	
+	
+	{% set mesh_min_x = [ [in_min_x, cfg_min_x] | max, cfg_max_x ] | min %}
+	{% set mesh_min_y = [ [in_min_y, cfg_min_y] | max, cfg_max_y ] | min %}
+	{% set mesh_max_x = [ [in_max_x, cfg_min_x] | max, cfg_max_x ] | min %}
+	{% set mesh_max_y = [ [in_max_y, cfg_min_y] | max, cfg_max_y ] | min %}
+	
+	
+	{% if mesh_max_x < mesh_min_x %}
+	{% set _t = mesh_min_x %}{% set mesh_min_x = mesh_max_x %}{% set mesh_max_x = _t %}
+	{% endif %}
+	{% if mesh_max_y < mesh_min_y %}
+	{% set _t = mesh_min_y %}{% set mesh_min_y = mesh_max_y %}{% set mesh_max_y = _t %}
+	{% endif %}
+	
+	
+	{% set width_x = mesh_max_x - mesh_min_x %}
+	{% set depth_y = mesh_max_y - mesh_min_y %}
+	{% set step = 37.9 %}
+	{% set eps = 0.0001 %}
+	
+	
+	{% set pc_x = (((width_x + step - eps) / step) | int) + 1 %}
+	{% set pc_y = (((depth_y + step - eps) / step) | int) + 1 %}
+	
+	
+	{% if pc_x < 3 %}
+	{% set pc_x = 3 %}
+	{% endif %}
+	{% if pc_y < 3 %}
+	{% set pc_y = 3 %}
+	{% endif %}
+	
+	{% if pc_x > 6 %}
+	{% set pc_x = 6 %}
+	{% endif %}
+	{% if pc_y > 5 %}
+	{% set pc_y = 5 %}
+	{% endif %}
+	
+	
+	{% set algo = params.ALGORITHM|default("bicubic") %}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	_BED_MESH_PLAN BED={BED_TEMP} MESH_MIN={mesh_min_x},{mesh_min_y} MESH_MAX={mesh_max_x},{mesh_max_y} PROBE_COUNT={pc_x},{pc_y}
+	_HOTEND_RAMP_UNDER_MESH MATERIAL={MATERIAL} TARGET={EXTRUDER_TEMP + 3} FLOOR={PREHEAT_EXTRUDER_TEMP}
+	
+	
+	_BED_MESH_ENSURE BED={BED_TEMP} MESH_MIN={mesh_min_x},{mesh_min_y} MESH_MAX={mesh_max_x},{mesh_max_y} PROBE_COUNT={pc_x},{pc_y} ALGORITHM={algo}
+	{% else %}
+	
+	
+	
+	_BED_MESH_PLAN BED={BED_TEMP}
+	_HOTEND_RAMP_UNDER_MESH MATERIAL={MATERIAL} TARGET={EXTRUDER_TEMP + 3} FLOOR={PREHEAT_EXTRUDER_TEMP}
+	_BED_MESH_ENSURE BED={BED_TEMP}
+	{% endif %}
+	
+	
+	
+	
+	
+	
+	
+	
+	_PRINT_START_MARK PHASE=mesh
+	_SAVE_CONFIG_IF_PENDING
+	_PRINT_START_MARK PHASE=save_config
+	
+	M73 P80
+	
+	ANTI_OOZE_NOZZLE_DOCK
+	_PRINT_START_MARK PHASE=dock
+	
+	
+	
+	
+	
+	
+	M104 S{EXTRUDER_TEMP + 3}
+	TEMPERATURE_WAIT SENSOR="extruder" MINIMUM={180}
+	_PRINT_START_MARK PHASE=hotend_wait_180
+	G1 E-1.0 F300
+	
+	TEMPERATURE_WAIT SENSOR="extruder" MINIMUM={EXTRUDER_TEMP-0.5}
+	_PRINT_START_MARK PHASE=hotend_wait_target
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	M104 S{EXTRUDER_TEMP}
+	M190 S{BED_TEMP}
+	_PRINT_START_MARK PHASE=bed_settle
+	
+	
+	G91
+	G0 Z10 F200
+	
+	G90
+	G0 X130.0 Y2.0 F7800
+	
+	M73 P100
+	
+	RESTORE_GCODE_STATE NAME=STATE_PRINT_START
+	
+	{% set zoff = printer.configfile.settings.load_cell_probe.z_offset|float %}
+	SET_GCODE_OFFSET Z={zoff}
+	
+	
+	G1 E1.0 F300
+	
+	LED_PRINTING
+	
+	
+	
+	
+	
+	_PRINT_START_MARK PHASE=handover
+	
+	_PRINT_START_PHASE_CLEAR
+	
+	M73 P0
+
+[gcode_macro _HOTEND_RAMP_UNDER_MESH]
+description = Take the hotend part of the way to the print temperature while the bed is being probed, so that part of the ramp is not paid for with the user watching
+variable_ramp_table = 
+	{
+	"PLA"       : 150,
+	"PLA-CF"    : 150,
+	"PETG"      : 170,
+	"PETG-CF"   : 170,
+	"ABS"       : 190,
+	"ABS-CF"    : 190,
+	"ASA"       : 190,
+	"ASA-CF"    : 190,
+	"PC+ABS"    : 195,
+	"PC+ABS-CF" : 195,
+	"PC"        : 210,
+	"PC+CF"     : 210,
+	"PA"        : 200,
+	"PA6"       : 200,
+	"PA6-CF"    : 200,
+	"TPU"       : 150,
+	"TPU-90A"   : 150,
+	"TPU-95A"   : 150,
+	}
+variable_unknown_material_c = 0
+gcode = 
+	
+	{% set me = printer["gcode_macro _HOTEND_RAMP_UNDER_MESH"] %}
+	{% set table = me.ramp_table if me.ramp_table is mapping else {} %}
+	{% set material = params.MATERIAL|default("")|string|upper %}
+	
+	
+	
+	{% set target = params.TARGET|default('')|float(-1) %}
+	{% set floor = params.FLOOR|default('')|float(-1) %}
+	
+	
+	
+	
+	{% set plan = printer["gcode_macro _BED_MESH_PLAN"] if "gcode_macro _BED_MESH_PLAN" in printer else {} %}
+	{% set will_probe = plan.will_probe|default(1)|int(1) %}
+	
+	{% set want = table[material]|default('')|float(-1) if material in table
+	else me.unknown_material_c|default('')|float(-1) %}
+	
+	
+	{% set ramp = [want, target]|min %}
+	
+	{% if will_probe != 1 %}
+	{action_respond_info("HOTEND: mesh reused, no probe to ramp under, going straight to the print temperature")}
+	{% elif target <= 0 %}
+	{action_respond_info("HOTEND: no print temperature given, holding the preheat")}
+	{% elif want <= 0 %}
+	{action_respond_info("HOTEND: no ooze limit known for material '" ~ material ~ "', holding the preheat")}
+	{% elif ramp <= floor %}
+	{action_respond_info("HOTEND: preheat is already at or above the " ~ ramp ~ "C limit for this print, holding it")}
+	{% else %}
+	M104 S{ramp}
+	{action_respond_info("HOTEND: " ~ ramp ~ "C under the bed probe, " ~ target ~ "C after it")}
+	{% endif %}
+
+[gcode_macro IF_BED_TEMP_ANTI_OOZE_NOZZLE_DOCK]
+description = Dock nozzle only if current bed temp is below TEMP (anti-ooze)
+gcode = 
+	{% set threshold = params.TEMP|float %}
+	{% set bed_now = printer.heater_bed.temperature|float %}
+	
+	{% if bed_now < threshold %}
+	ANTI_OOZE_NOZZLE_DOCK
+	{% endif %}
+
+[gcode_macro CANCEL_PRINT]
+description = Cancel the actual running print
+rename_existing = CANCEL_PRINT_BASE
+gcode = 
+	
+	_PRINT_START_PHASE_CLEAR
+	CANCEL_PRINT_BASE
+	
+	CLEAR_PAUSE
+	PRINT_END
+
+[gcode_macro PAUSE]
+description = Pause the actual running print
+rename_existing = PAUSE_BASE
+variable_extrude = 1.0
+variable_saved_hotend_target = 0.0
+gcode = 
+	LED_INFO
+	
+	
+	
+	
+	
+	
+	{% set tgt = printer.extruder.target|float %}
+	{% if not printer.pause_resume.is_paused %}
+	SET_GCODE_VARIABLE MACRO=PAUSE VARIABLE=saved_hotend_target VALUE={tgt}
+	{% endif %}
+	
+	
+	{% set E = printer["gcode_macro PAUSE"].extrude|float %}
+	
+	
+	{% set x_park = printer.toolhead.axis_maximum.x|float - 5.0 %}
+	{% set y_park = printer.toolhead.axis_maximum.y|float - 5.0 %}
+	
+	{% set max_z = printer.toolhead.axis_maximum.z|float %}
+	{% set act_z = printer.toolhead.position.z|float %}
+	{% if act_z < (max_z - 2.0) %}
+	{% set z_safe = 2.0 %}
+	{% else %}
+	{% set z_safe = max_z - act_z %}
+	{% endif %}
+	
+	PAUSE_BASE
+	G91
+	{% if printer.extruder.can_extrude|lower == 'true' %}
+	G1 E-{E} F2100
+	{% else %}
+	{action_respond_info("Extruder not hot enough")}
+	{% endif %}
+	{% if "xyz" in printer.toolhead.homed_axes %}
+	G1 Z{z_safe} F900
+	G90
+	G1 X{x_park} Y{y_park} F6000
+	{% else %}
+	{action_respond_info("Printer not homed")}
+	{% endif %}
+
+[gcode_macro RESUME]
+description = Resume the actual running print
+rename_existing = RESUME_BASE
+gcode = 
+	LED_PRINTING
+	
+	{% if 'VELOCITY' in params|upper %}
+	{% set get_params = ('VELOCITY=' + params.VELOCITY)  %}
+	{%else %}
+	{% set get_params = "" %}
+	{% endif %}
+	
+	_RESUME_RESTORE_HOTEND
+	_RESUME_UNRETRACT
+	RESUME_BASE {get_params}
+
+[gcode_macro _RESUME_RESTORE_HOTEND]
+description = Put back the hot-end target PAUSE recorded, and wait for it
+gcode = 
+	{% set saved = printer["gcode_macro PAUSE"].saved_hotend_target|float %}
+	{% set now = printer.extruder.target|float %}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	{% if printer.pause_resume.is_paused and saved > 0 and now < saved %}
+	{action_respond_info("RESUME: reheating hot end to " ~ saved ~ "C")}
+	M104 S{saved}
+	
+	
+	
+	TEMPERATURE_WAIT SENSOR="extruder" MINIMUM={saved - 1}
+	{% endif %}
+
+[gcode_macro _RESUME_UNRETRACT]
+description = The guarded un-retract RESUME has always done
+gcode = 
+	{% set E = printer["gcode_macro PAUSE"].extrude|float %}
+	{% if printer.extruder.can_extrude|lower == 'true' %}
+	G91
+	G1 E{E} F2100
+	{% else %}
+	{action_respond_info("Extruder not hot enough")}
+	{% endif %}
+
+[gcode_macro PRINT_END]
+description = print finish sequence
+gcode = 
+	{% set th = printer.toolhead %}
+	{% set x_safe = th.position.x + 20 * (1 if th.axis_maximum.x - th.position.x > 20 else -1) %}
+	{% set y_safe = th.position.y + 20 * (1 if th.axis_maximum.y - th.position.y > 20 else -1) %}
+	{% set z_safe = [th.position.z + 6, th.axis_maximum.z]|min %}
+	{% set y_final = th.axis_maximum.y - 1 %}
+	{% set z_final = [th.position.z + 50, th.axis_maximum.z]|min %}
+	
+	
+	
+	_PRINT_START_PHASE_CLEAR
+	SAVE_GCODE_STATE NAME=STATE_PRINT_END
+	M400
+	LED_COMPLETE
+	
+	
+	
+	
+	
+	
+	
+	
+	{% if printer.extruder.can_extrude|lower == 'true' %}
+	G92 E0
+	G1 E-5.0 F3600
+	{% else %}
+	{action_respond_info("PRINT_END: extruder below min_extrude_temp, skipping retract")}
+	{% endif %}
+	TURN_OFF_HEATERS
+	M107
+	G90
+	G0 Z{z_safe} F600
+	
+	M400
+	
+	G90
+	G0 X195 Y10 F7800
+	G0 Z{z_final} F600
+	CUT_FILAMENT
+	
+	M84
+	RESTORE_GCODE_STATE NAME=STATE_PRINT_END
+
+[gcode_macro SPEED_SLOW_PRE_PURGE_FOR_TPU]
+description = If MATERIAL is TPU, slow overall speed to 10% (M220 S10) for purge
+gcode = 
+	{% set mat = params.MATERIAL|default("")|string|upper %}
+	{% if "TPU" in mat %}
+	M220 S30
+	{% endif %}
+
+[gcode_macro SPEED_NORMAL__POST_PURGE_FOR_TPU]
+description = If MATERIAL is TPU, restore overall speed to 100% (M220 S100) after purge
+gcode = 
+	{% set mat = params.MATERIAL|default("")|string|upper %}
+	{% if "TPU" in mat %}
+	M220 S100
+	{% endif %}
+
+[gcode_macro CALIBRATE_HEATING_HOTEND]
+description = "Calibrate the tuning of the hotend for more accurate temperature control"
+gcode = 
+	
+	
+	
+	
+	PID_CALIBRATE HEATER=extruder TARGET=220
+
+[gcode_macro CALIBRATE_HEATING_BED]
+description = "Calibrate the tuning of the bed for more accurate temperature control"
+gcode = 
+	
+	
+	
+	
+	
+	MPC_CALIBRATE HEATER=heater_bed USE_DELTA=1 TARGET=90 FAN_BREAKPOINTS=6
+
+[gcode_macro PROBE_CALIBRATE]
+rename_existing = PROBE_CALIBRATE_
+gcode = 
+	CALIBRATE_PROBE
+
+[gcode_macro CALIBRATE_PROBE]
+description = "Calibrate the Probes Z Offset"
+gcode = 
+	RESPOND TYPE=command MSG="action:prompt_begin Probe Calibrate"
+	
+	RESPOND TYPE=command MSG="action:prompt_text Please fetch a piece of paper to perform Probe Z Offset Calibration"
+	
+	
+	RESPOND TYPE=command MSG="action:prompt_footer_button I Have Paper, Continue|_DO_CALIBRATE_PROBE|primary"
+	RESPOND TYPE=command MSG="action:prompt_footer_button Help|_HELP_CALIBRATE_PROBE|info"
+	RESPOND TYPE=command MSG="action:prompt_footer_button Cancel|_CLOSE_CALIBRATE_PROBE|error"
+	
+	RESPOND TYPE=command MSG="action:prompt_show"
+	
+	G28 O
+	G90
+	G1 X100 Y100
+
+[gcode_macro _CLOSE_CALIBRATE_PROBE]
+gcode = 
+	RESPOND TYPE=command MSG="action:prompt_end"
+
+[gcode_macro _HELP_CALIBRATE_PROBE]
+gcode = 
+	RESPOND TYPE=command MSG="action:prompt_begin How to Calibrate the Probe"
+	
+	RESPOND TYPE=command MSG="action:prompt_text 1) Ensure the nozzle is clear of any debris"
+	
+	RESPOND TYPE=command MSG="action:prompt_text 2) Place the paper between the nozzle and the bed"
+	RESPOND TYPE=command MSG="action:prompt_text 3) Lower the nozzle using the on screen buttons until it just catches the bed between the bed and nozzle"
+	
+	RESPOND TYPE=command MSG="action:prompt_footer_button I Have Paper, Continue|_DO_CALIBRATE_PROBE|primary"
+	RESPOND TYPE=command MSG="action:prompt_footer_button Cancel|_CLOSE_CALIBRATE_PROBE|error"
+	
+	RESPOND TYPE=command MSG="action:prompt_show"
+
+[gcode_macro _DO_CALIBRATE_PROBE]
+gcode = 
+	_CLOSE_CALIBRATE_PROBE
+	PROBE_CALIBRATE_
+
+[gcode_macro FINETUNE_RESONANCE]
+description = Sweep ±10 Hz around the saved input shaper freqs, only when the stored calibration is no longer trusted
+variable_recalibrate_every_prints = 25
+variable_sweep_span_hz = 10
+variable_swept_this_session = 0
+variable_last_swept = -1
+gcode = 
+	{% if params.FORCE|default(0)|int == 1 %}
+	_TEST_RECORD AT=resonance
+	{% else %}
+	_TEST_RECORD AT=resonance_unforced
+	{% endif %}
+	SET_GCODE_VARIABLE MACRO=FINETUNE_RESONANCE VARIABLE=last_swept VALUE=0
+
+[gcode_macro RESET_RESONANCE_CALIBRATION]
+description = "Discard the stored resonance calibration so the next print re-runs the sweep"
+gcode = 
+	SAVE_VARIABLE VARIABLE=resonance_valid VALUE=0
+	SAVE_VARIABLE VARIABLE=resonance_prints VALUE=0
+	SET_GCODE_VARIABLE MACRO=FINETUNE_RESONANCE VARIABLE=swept_this_session VALUE=0
+	{action_respond_info("Resonance calibration discarded, the next print will re-run the sweep")}
+
+[gcode_macro _BED_MESH_INVALIDATE]
+description = Mark the stored bed mesh record untrusted, without a user message
+gcode = 
+	SAVE_VARIABLE VARIABLE=mesh_valid VALUE=0
+
+[gcode_macro RESET_MESH_CALIBRATION]
+description = "Discard the stored bed mesh record so the next print re-probes the bed"
+gcode = 
+	_BED_MESH_INVALIDATE
+	{action_respond_info("Bed mesh record discarded, the next print will probe the bed")}
+
+[gcode_macro RESET_CALIBRATION]
+description = "Discard every stored calibration record so the next print re-derives them"
+gcode = 
+	RESET_RESONANCE_CALIBRATION
+	RESET_MESH_CALIBRATION
+
+[gcode_macro _BED_MESH_RECORD]
+description = Record the region and bed temperature of the mesh that is loaded right now
+gcode = 
+	
+	
+	
+	
+	{% set bm = printer.bed_mesh if 'bed_mesh' in printer else {} %}
+	{% set loaded = bm.profile_name|default("")|string %}
+	
+	
+	
+	{% set _min = bm.mesh_min|default([0, 0]) %}
+	{% set _max = bm.mesh_max|default([0, 0]) %}
+	{% set min_x = _min[0]|default('')|float(0) %}
+	{% set min_y = _min[1]|default('')|float(0) %}
+	{% set max_x = _max[0]|default('')|float(0) %}
+	{% set max_y = _max[1]|default('')|float(0) %}
+	
+	
+	
+	{% set bed = params.BED|default('')|float(-999) %}
+	
+	{% if loaded != "" and max_x > min_x and max_y > min_y and bed > -998 %}
+	SAVE_VARIABLE VARIABLE=mesh_min_x VALUE={min_x}
+	SAVE_VARIABLE VARIABLE=mesh_min_y VALUE={min_y}
+	SAVE_VARIABLE VARIABLE=mesh_max_x VALUE={max_x}
+	SAVE_VARIABLE VARIABLE=mesh_max_y VALUE={max_y}
+	SAVE_VARIABLE VARIABLE=mesh_bed_temp VALUE={bed}
+	
+	
+	SAVE_VARIABLE VARIABLE=mesh_valid VALUE=1
+	{action_respond_info("BED MESH: stored " ~ min_x ~ "," ~ min_y ~ " to " ~ max_x ~ "," ~ max_y ~ " taken at bed " ~ bed ~ "C")}
+	{% else %}
+	_BED_MESH_INVALIDATE
+	{action_respond_info("BED MESH: nothing usable to record, the next print will probe the bed")}
+	{% endif %}
+
+[gcode_macro _BED_MESH_PLAN]
+description = Decide whether the bed is about to be probed, and publish that decision before anything acts on it
+variable_mesh_temp_band_c = 5
+variable_mesh_edge_slack_mm = 0.05
+variable_revalidate_after_boot = 1
+variable_checked_this_session = 0
+variable_will_probe = 1
+variable_bounds_ok = 0
+variable_points = []
+gcode = 
+	
+	{% set me = printer["gcode_macro _BED_MESH_PLAN"] %}
+	{% set band = me.mesh_temp_band_c|float %}
+	{% set slack = me.mesh_edge_slack_mm|float(0) %}
+	
+	
+	
+	{% set eps = 0.0001 %}
+	{% set boot_gate = 1 if me.revalidate_after_boot|int(0) == 1
+	and me.checked_this_session|int(0) == 0 else 0 %}
+	{% set force = params.FORCE|default(0)|int(0) %}
+	{% set bed = params.BED|default('')|float(-999) %}
+	
+	
+	
+	
+	{% set _rmin = (params.MESH_MIN|default("")|string).split(',') %}
+	{% set _rmax = (params.MESH_MAX|default("")|string).split(',') %}
+	{% set r_min_x = _rmin[0]|default('')|float(-999999) %}
+	{% set r_min_y = _rmin[1]|default('')|float(-999999) %}
+	{% set r_max_x = _rmax[0]|default('')|float(999999) %}
+	{% set r_max_y = _rmax[1]|default('')|float(999999) %}
+	{% set req_ok = 1 if r_min_x > -999998 and r_min_y > -999998
+	and r_max_x < 999998 and r_max_y < 999998
+	and r_max_x >= r_min_x and r_max_y >= r_min_y else 0 %}
+	
+	
+	
+	{% set saved = printer.save_variables.variables if 'save_variables' in printer else {} %}
+	{% set valid = saved.mesh_valid|default(0)|int(0) %}
+	{% set s_min_x = saved.mesh_min_x|default('')|float(999999) %}
+	{% set s_min_y = saved.mesh_min_y|default('')|float(999999) %}
+	{% set s_max_x = saved.mesh_max_x|default('')|float(-999999) %}
+	{% set s_max_y = saved.mesh_max_y|default('')|float(-999999) %}
+	{% set s_temp = saved.mesh_bed_temp|default('')|float(-999) %}
+	{% set covers_stored = 1 if s_min_x <= r_min_x + eps and s_min_y <= r_min_y + eps
+	and s_max_x >= r_max_x - slack - eps
+	and s_max_y >= r_max_y - slack - eps else 0 %}
+	{% set temp_ok = 1 if bed > -998 and s_temp > -998
+	and (bed - s_temp)|abs <= band else 0 %}
+	
+	
+	
+	
+	
+	
+	{% set bm = printer.bed_mesh if 'bed_mesh' in printer else {} %}
+	{% set loaded = bm.profile_name|default("")|string %}
+	{% set _lmin = bm.mesh_min|default([999999, 999999]) %}
+	{% set _lmax = bm.mesh_max|default([-999999, -999999]) %}
+	{% set l_min_x = _lmin[0]|default('')|float(999999) %}
+	{% set l_min_y = _lmin[1]|default('')|float(999999) %}
+	{% set l_max_x = _lmax[0]|default('')|float(-999999) %}
+	{% set l_max_y = _lmax[1]|default('')|float(-999999) %}
+	{% set covers_loaded = 1 if l_min_x <= r_min_x + eps and l_min_y <= r_min_y + eps
+	and l_max_x >= r_max_x - slack - eps
+	and l_max_y >= r_max_y - slack - eps else 0 %}
+	
+	{% if force == 1 %}
+	{% set reason = "requested" %}
+	{% elif req_ok == 0 %}
+	{% set reason = "no usable mesh region from the slicer" %}
+	{% elif bed <= -998 %}
+	{% set reason = "no bed temperature given" %}
+	{% elif valid != 1 %}
+	{% set reason = "no trusted stored mesh" %}
+	{% elif boot_gate == 1 %}
+	{% set reason = "first print since startup" %}
+	{% elif s_min_x > 999998 or s_min_y > 999998 or s_max_x < -999998 or s_max_y < -999998 %}
+	{% set reason = "the stored mesh region is missing or unreadable" %}
+	{% elif s_temp <= -998 %}
+	{% set reason = "the stored mesh has no readable bed temperature" %}
+	{% elif covers_stored == 0 %}
+	{% set reason = "stored mesh " ~ s_min_x ~ "," ~ s_min_y ~ " to " ~ s_max_x ~ "," ~ s_max_y ~ " does not cover " ~ r_min_x ~ "," ~ r_min_y ~ " to " ~ r_max_x ~ "," ~ r_max_y %}
+	{% elif temp_ok == 0 %}
+	{% set reason = "bed " ~ bed ~ "C is more than " ~ band ~ "C from the " ~ s_temp ~ "C the stored mesh was taken at" %}
+	{% elif loaded == "" %}
+	{% set reason = "no mesh profile is loaded" %}
+	{% elif covers_loaded == 0 %}
+	{% set reason = "the loaded mesh does not cover the requested region" %}
+	{% else %}
+	{% set reason = "" %}
+	{% endif %}
+	
+	{% if reason != "" %}
+	{action_respond_info("BED MESH: probing, " ~ reason)}
+	{% else %}
+	{action_respond_info("BED MESH: reusing the stored mesh, " ~ s_min_x ~ "," ~ s_min_y ~ " to " ~ s_max_x ~ "," ~ s_max_y ~ " taken at bed " ~ s_temp ~ "C")}
+	{% endif %}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=will_probe VALUE={1 if reason != "" else 0}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=bounds_ok VALUE={req_ok}
+	
+	
+	
+	
+	{% set cfg = printer.configfile.settings.bed_mesh
+	if 'configfile' in printer
+	and 'bed_mesh' in printer.configfile.settings else {} %}
+	{% set pc = params.PROBE_COUNT|default("")|string %}
+	{% if req_ok == 1 and pc != "" %}
+	{% set p_min = [r_min_x, r_min_y] %}
+	{% set p_max = [r_max_x, r_max_y] %}
+	{% set p_cnt = pc.split(',') %}
+	{% else %}
+	
+	
+	{% set _c = cfg.mesh_min|default([0, 0]) %}
+	{% set p_min = _c.split(',') if _c is string else _c %}
+	{% set _c = cfg.mesh_max|default([0, 0]) %}
+	{% set p_max = _c.split(',') if _c is string else _c %}
+	{% set _c = cfg.probe_count|default([0, 0]) %}
+	{% set p_cnt = _c.split(',') if _c is string
+	else ([_c] if _c is number else _c) %}
+	{% endif %}
+	{% set min_x = p_min[0]|float(0) %}
+	{% set min_y = p_min[1]|float(0) %}
+	{% set max_x = p_max[0]|float(0) %}
+	{% set max_y = p_max[1]|float(0) %}
+	{% set x_cnt = p_cnt[0]|int(0) %}
+	{% set y_cnt = (p_cnt[1] if p_cnt|length > 1 else p_cnt[0])|int(0) %}
+	
+	
+	{% set x_dist = ((max_x - min_x) / [x_cnt - 1, 1]|max)|round(2, 'floor') %}
+	{% set y_dist = ((max_y - min_y) / [y_cnt - 1, 1]|max)|round(2, 'floor') %}
+	{% set top_x = min_x + x_dist * (x_cnt - 1) %}
+	
+	{% set ng = namespace(regions=[]) %}
+	{% for i in range(1, 100) %}
+	{% set _a = cfg['no_go_region_%d_min' % i] %}
+	{% set _b = cfg['no_go_region_%d_max' % i] %}
+	{% if _a is defined and _b is defined and _a and _b %}
+	{% set ax = _a[0]|float %}
+	{% set ay = _a[1]|float %}
+	{% set bx = _b[0]|float %}
+	{% set by = _b[1]|float %}
+	{% set ng.regions = ng.regions
+	+ [[[ax, bx]|min, [ay, by]|min, [ax, bx]|max, [ay, by]|max]] %}
+	{% endif %}
+	{% endfor %}
+	{% set tol = cfg.no_go_boundary_tolerance|default(0)|float(0) %}
+	{% set e = 0.000001 %}
+	
+	{% set ns = namespace(points=[], y=min_y) %}
+	{% if reason != "" and x_cnt >= 3 and y_cnt >= 3
+	and x_dist >= 1 and y_dist >= 1 %}
+	{% for i in range(y_cnt) %}
+	{% for j in range(x_cnt) %}
+	{% set px = min_x + j * x_dist if i % 2 == 0
+	else top_x - j * x_dist %}
+	{% set pt = namespace(x=px, y=ns.y, keep=1, hit=0, done=0) %}
+	{% for r in ng.regions %}
+	{% if pt.hit == 0 and r[0] - e <= px <= r[2] + e
+	and r[1] - e <= ns.y <= r[3] + e %}
+	{% set pt.hit = 1 %}
+	{% set pt.keep = 0 %}
+	
+	{% set cands = [[px - r[0], r[0], ns.y],
+	[r[2] - px, r[2], ns.y],
+	[ns.y - r[1], px, r[1]],
+	[r[3] - ns.y, px, r[3]]]|sort(attribute='0') %}
+	{% for c in cands if tol > 0 %}
+	{% if pt.done == 0 and c[0] > tol + e %}
+	{% set pt.done = 1 %}
+	{% elif pt.done == 0
+	and min_x - e <= c[1] <= top_x + e
+	and min_y - e <= c[2] <= max_y + e %}
+	{% set pt.x = c[1] %}
+	{% set pt.y = c[2] %}
+	{% set pt.keep = 1 %}
+	{% set pt.done = 1 %}
+	{% endif %}
+	{% endfor %}
+	{% endif %}
+	{% endfor %}
+	{% if pt.keep == 1 %}
+	{% set ns.points = ns.points
+	+ [[pt.x|round(2), pt.y|round(2)]] %}
+	{% endif %}
+	{% endfor %}
+	{% set ns.y = ns.y + y_dist %}
+	{% endfor %}
+	{% endif %}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=points VALUE='{ns.points|tojson}'
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=probed_count VALUE=0
+
+[gcode_macro _BED_MESH_ENSURE]
+description = Carry out the plan _BED_MESH_PLAN published, probing the requested region or leaving the loaded mesh alone
+variable_last_probed = -1
+variable_probed_count = 0
+gcode = 
+	
+	
+	
+	
+	
+	{% set plan = printer["gcode_macro _BED_MESH_PLAN"] if "gcode_macro _BED_MESH_PLAN" in printer else {} %}
+	{% set will_probe = plan.will_probe|default(1)|int(1) %}
+	{% set bounds_ok = plan.bounds_ok|default(0)|int(0) %}
+	{% set pc = params.PROBE_COUNT|default("")|string %}
+	{% set algo = params.ALGORITHM|default("bicubic", true)|string %}
+	{% set bed = params.BED|default('')|float(-999) %}
+	{% set have_bounds = 1 if params.MESH_MIN is defined and params.MESH_MAX is defined else 0 %}
+	{% set n_points = plan.points|default([])|length %}
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=probed_count VALUE=0
+	
+	{% if will_probe == 1 %}
+	
+	
+	
+	_BED_MESH_INVALIDATE
+	BED_MESH_CLEAR
+	{% if bounds_ok == 1 and have_bounds == 1 and pc != "" %}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	BED_MESH_CALIBRATE MESH_MIN={params.MESH_MIN} MESH_MAX={params.MESH_MAX} PROBE_COUNT={pc} ALGORITHM={algo} ADAPTIVE=0 ADAPTIVE_MARGIN=0 LIFT_SPEED=15 TAIL=0.05 MCUTARE=1 LIFTLAST=1 ZLEAD=10
+	{% else %}
+	
+	
+	BED_MESH_CALIBRATE LIFT_SPEED=15 TAIL=0.05 MCUTARE=1 LIFTLAST=1 ZLEAD=10
+	{% endif %}
+	_BED_MESH_RECORD BED={bed}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=probed_count VALUE={n_points}
+	
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=checked_this_session VALUE=1
+	{% else %}
+	
+	
+	{% endif %}
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=last_probed VALUE={will_probe}
+	
+	
+	
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=will_probe VALUE=1
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=bounds_ok VALUE=0
+
+[gcode_macro _SAVE_CONFIG_IF_PENDING]
+description = Write staged calibration to disk, but only when something has actually been staged
+variable_last_wrote = -1
+gcode = 
+	_TEST_RECORD AT=save_config
+	SET_GCODE_VARIABLE MACRO=_SAVE_CONFIG_IF_PENDING VARIABLE=last_wrote VALUE=0
+
+[stepper_x]
+step_pin = PF0
+dir_pin = PF1
+enable_pin = !PD7
+microsteps = 16
+rotation_distance = 40
+endstop_pin = ^PE5
+position_endstop = 0
+position_max = 200
+homing_speed = 50
+
+[stepper_y]
+step_pin = PF6
+dir_pin = !PF7
+enable_pin = !PF2
+microsteps = 16
+rotation_distance = 40
+endstop_pin = ^PJ1
+position_endstop = 0
+position_max = 200
+homing_speed = 50
+
+[stepper_z]
+step_pin = PL3
+dir_pin = PL1
+enable_pin = !PK0
+microsteps = 16
+rotation_distance = 8
+endstop_pin = PK1
+position_endstop = 0.0
+position_max = 200
+
+[extruder]
+step_pin = PA4
+dir_pin = PA6
+enable_pin = !PA2
+microsteps = 16
+rotation_distance = 33.5
+nozzle_diameter = 0.400
+filament_diameter = 1.750
+heater_pin = PB4
+sensor_type = EPCOS 100K B57560G104F
+sensor_pin = PK5
+control = pid
+pid_kp = 22.2
+pid_ki = 1.08
+pid_kd = 114
+min_temp = 0
+max_temp = 250
+min_extrude_temp = 0
+
+[heater_bed]
+heater_pin = PH5
+sensor_type = EPCOS 100K B57560G104F
+sensor_pin = PK6
+control = watermark
+min_temp = 0
+max_temp = 130
+
+[mcu]
+serial = /dev/ttyACM0
+
+[printer]
+kinematics = cartesian
+max_velocity = 300
+max_accel = 3000
+max_z_velocity = 15
+max_z_accel = 100
+
+[load_cell_probe]
+z_offset = 0
+sensor_type = ads1220
+speed = 10.0
+cs_pin = PJ2
+data_ready_pin = PJ3
+counts_per_gram = 100
+reference_tare_counts = 1000
+drift_filter_cutoff_frequency = 0.8
+buzz_filter_cutoff_frequency = 100.0
+notch_filter_frequencies = 50, 60
+
+[bed_mesh]
+speed = 250
+horizontal_move_z = 5
+mesh_min = 10, 7
+mesh_max = 190, 170
+probe_count = 4, 3
+no_go_traverse_z = 6
+no_go_region_1_min = 75, 0
+no_go_region_1_max = 125, 34
+no_go_boundary_tolerance = 10
+
+[bed_mesh default]
+version = 1
+points = 
+	0.0, 0.0, 0.0, 0.0
+	0.0, 0.0, 0.0, 0.0
+	0.0, 0.0, 0.0, 0.0
+x_count = 4
+y_count = 3
+mesh_x_pps = 2
+mesh_y_pps = 2
+algo = lagrange
+tension = 0.2
+min_x = 10.0
+max_x = 190.0
+min_y = 7.0
+max_y = 170.0
+
+[save_variables]
+filename = /tmp/klippy_test_print_start_phase_variables.cfg
+
+[print_stats]
+
+[pause_resume]
+
+[display_status]
+
+[gcode_macro NOZZLE_WIPE_SMART]
+gcode = 
+	_TEST_RECORD AT=wipe
+
+[gcode_macro ANTI_OOZE_NOZZLE_DOCK]
+gcode = 
+	_TEST_RECORD AT=dock
+
+[gcode_macro LED_PRINTING]
+gcode = 
+	_TEST_RECORD AT=led_printing
+
+[gcode_macro CUT_FILAMENT]
+gcode = 
+	_TEST_RECORD AT=cut_filament
+
+[gcode_macro LED_SETUP_PROGRESS]
+gcode = 
+
+[gcode_macro LED_COMPLETE]
+gcode = 
+
+[gcode_macro M107]
+gcode = 
+
+[gcode_macro _TEST_RECORD]
+variable_seen = []
+variable_last_t = -1.0
+gcode = 
+	{% set mark = printer["gcode_macro _PRINT_START_MARK"] %}
+	{% set me = printer["gcode_macro _TEST_RECORD"] %}
+	{% if mark.phase_t|float < me.last_t|float %}
+	{ action_raise_error("phase_t went backwards: %s after %s"
+	% (mark.phase_t, me.last_t)) }
+	{% endif %}
+	{% set seen = me.seen + [params.AT ~ ":" ~ mark.phase] %}
+	SET_GCODE_VARIABLE MACRO=_TEST_RECORD VARIABLE=seen VALUE='{seen|tojson}'
+	SET_GCODE_VARIABLE MACRO=_TEST_RECORD VARIABLE=last_t VALUE={mark.phase_t}
+
+[gcode_macro _TEST_RESET]
+gcode = 
+	SET_GCODE_VARIABLE MACRO=_TEST_RECORD VARIABLE=seen VALUE="[]"
+
+[gcode_macro ASSERT_SEEN]
+gcode = 
+	{% set got = printer["gcode_macro _TEST_RECORD"].seen|join(" ") %}
+	{% set want = params.WANT|default("") %}
+	{% if got != want %}
+	{ action_raise_error("stubs saw '%s', expected '%s'" % (got, want)) }
+	{% endif %}
+
+[gcode_macro ASSERT_PHASE]
+gcode = 
+	{% set got = printer["gcode_macro _PRINT_START_MARK"].phase %}
+	{% set want = params.NAME|default("")|lower %}
+	{% if got is not string or got != want %}
+	{ action_raise_error("phase is %r, expected %r" % (got, want)) }
+	{% endif %}
+
+[gcode_macro ASSERT_SEQ]
+gcode = 
+	{% set got = printer["gcode_macro _PRINT_START_MARK"].seq %}
+	{% if got != params.SEQ|int %}
+	{ action_raise_error("seq is %s, expected %s" % (got, params.SEQ)) }
+	{% endif %}
+
+[gcode_macro ASSERT_HEATERS_OFF]
+gcode = 
+	{% if printer.extruder.target != 0 or printer.heater_bed.target != 0 %}
+	{ action_raise_error("heaters still on: extruder %s, bed %s"
+	% (printer.extruder.target,
+	printer.heater_bed.target)) }
+	{% endif %}
+
+[gcode_macro ASSERT_PHASE_T]
+gcode = 
+	{% set got = printer["gcode_macro _PRINT_START_MARK"].phase_t %}
+	{% set now = printer.toolhead.estimated_print_time %}
+	{% if got is not number or got < 0 or got > now + 0.001 %}
+	{ action_raise_error("phase_t is %r, the clock reads %s" % (got, now)) }
+	{% endif %}
+
+[gcode_macro ASSERT_MESH_PLAN]
+gcode = 
+	{% set plan = printer["gcode_macro _BED_MESH_PLAN"] %}
+	{% set ensure = printer["gcode_macro _BED_MESH_ENSURE"] %}
+	{% set ns = namespace(got=[]) %}
+	{% for p in plan.points %}
+	{% set ns.got = ns.got + ["%.2f,%.2f" % (p[0], p[1])] %}
+	{% endfor %}
+	{% set got = ns.got|join("/") %}
+	{% set want = params.POINTS|default("") %}
+	{% if got != want %}
+	{ action_raise_error("points are '%s', expected '%s'" % (got, want)) }
+	{% endif %}
+	{% if ensure.probed_count != params.PROBED_COUNT|int %}
+	{ action_raise_error("probed_count is %s, expected %s"
+	% (ensure.probed_count, params.PROBED_COUNT)) }
+	{% endif %}
+	{% if ensure.last_probed != params.LAST_PROBED|int %}
+	{ action_raise_error("last_probed is %s, expected %s"
+	% (ensure.last_probed, params.LAST_PROBED)) }
+	{% endif %}
+=======================
+Extruder max_extrude_ratio=0.266081
+Loaded MCU 'mcu' 135 commands (f493ef8b / gcc: (GCC) 5.4.0 binutils: (GNU Binutils) 2.26.20160125)
+MCU 'mcu' config: ADC_MAX=1023 BUS_PINS_spi=PB3,PB2,PB1 BUS_PINS_twi=PD0,PD1 CLOCK_FREQ=16000000 MCU=atmega2560 PWM_MAX=255 RECEIVE_WINDOW=192 RESERVE_PINS_serial=PE0,PE1 SERIAL_BAUD=250000 STATS_SUMSQ_BASE=256 STEPPER_OPTIMIZED_UNSTEP=40 STEPPER_STEP_BOTH_EDGE=1
+Sending MCU 'mcu' printer configuration...
+Configured MCU 'mcu' (500 moves)
+bed_mesh: generated points
+Index |  Tool Adjusted  |   Probe
+  0   | (10.0, 7.0)     | (10.0, 7.0)
+  1   | (70.0, 7.0)     | (70.0, 7.0)
+  2   | (130.0, 7.0)    | (130.0, 7.0)
+  3   | (190.0, 7.0)    | (190.0, 7.0)
+  4   | (190.0, 88.5)   | (190.0, 88.5)
+  5   | (130.0, 88.5)   | (130.0, 88.5)
+  6   | (70.0, 88.5)    | (70.0, 88.5)
+  7   | (10.0, 88.5)    | (10.0, 88.5)
+  8   | (10.0, 170.0)   | (10.0, 170.0)
+  9   | (70.0, 170.0)   | (70.0, 170.0)
+  10  | (130.0, 170.0)  | (130.0, 170.0)
+  11  | (190.0, 170.0)  | (190.0, 170.0)
+Running full garbage collection and freezing
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+min_x :  10.0
+max_x :  190.0
+min_y :  7.0
+max_y :  170.0
+x_count :  4
+y_count :  3
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  lagrange
+tension :  0.2
+bed_mesh: Mesh Min: (10.00,7.00) Mesh Max: (190.00,170.00)
+bed_mesh: Mesh grid size - X:10, Y:7
+Mesh X,Y: 10,7
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: lagrange
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: probing, first print since startup
+HOTEND: 150.0C under the bed probe, 218.0C after it
+Updated Mesh Configuration:
+x_count: 4
+y_count: 4
+mesh_x_pps: 2
+mesh_y_pps: 2
+algo: bicubic
+tension: 0.2
+load_cell_probe: tare=0 raw_range=[-199000,201000] trigger_mode=grams
+probe: at 50.000,20.000 bed will contact at z=0.000000
+probe: at 75.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,46.000 bed will contact at z=0.000000
+probe: at 110.000,46.000 bed will contact at z=0.000000
+probe: at 80.000,46.000 bed will contact at z=0.000000
+probe: at 50.000,46.000 bed will contact at z=0.000000
+probe: at 50.000,72.000 bed will contact at z=0.000000
+probe: at 80.000,72.000 bed will contact at z=0.000000
+probe: at 110.000,72.000 bed will contact at z=0.000000
+probe: at 140.000,72.000 bed will contact at z=0.000000
+probe: at 140.000,98.000 bed will contact at z=0.000000
+probe: at 110.000,98.000 bed will contact at z=0.000000
+probe: at 80.000,98.000 bed will contact at z=0.000000
+probe: at 50.000,98.000 bed will contact at z=0.000000
+bed_mesh: Replacing value at no-go index 2 (110.0000, 20.0000): estimated value = 0.000000, estimated w/ z_offset = 0.000000
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  98.0
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,98.00)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+Mesh Bed Leveling Complete
+save_config: set [bed_mesh default] version = 1
+save_config: set [bed_mesh default] points = 
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+save_config: set [bed_mesh default] x_count = 4
+save_config: set [bed_mesh default] y_count = 4
+save_config: set [bed_mesh default] mesh_x_pps = 2
+save_config: set [bed_mesh default] mesh_y_pps = 2
+save_config: set [bed_mesh default] algo = bicubic
+save_config: set [bed_mesh default] tension = 0.2
+save_config: set [bed_mesh default] min_x = 50.0
+save_config: set [bed_mesh default] max_x = 140.0
+save_config: set [bed_mesh default] min_y = 20.0
+save_config: set [bed_mesh default] max_y = 98.0
+Bed Mesh state has been saved to profile [default]
+for the current session.  The SAVE_CONFIG command will
+update the printer config file and restart the printer.
+BED MESH: stored 50.0,20.0 to 140.0,98.0 taken at bed 65.0C
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=1
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+Error evaluating 'gcode_macro ASSERT_SEEN:gcode': gcode.CommandError: stubs saw 'wipe:home resonance_unforced:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle', expected 'wipe:home resonance:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle'
+Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/extras/gcode_macro.py", line 70, in render
+    return str(self.template.render(context))
+               ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "/root/kan462-venv/lib/python3.14/site-packages/jinja2/environment.py", line 1295, in render
+    self.environment.handle_exception()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/root/kan462-venv/lib/python3.14/site-packages/jinja2/environment.py", line 942, in handle_exception
+    raise rewrite_traceback_stack(source=source)
+  File "<template>", line 5, in top-level template code
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/extras/gcode_macro.py", line 98, in _action_raise_error
+    raise self.printer.command_error(msg)
+gcode.CommandError: stubs saw 'wipe:home resonance_unforced:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle', expected 'wipe:home resonance:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle'
+Error evaluating 'gcode_macro ASSERT_SEEN:gcode': gcode.CommandError: stubs saw 'wipe:home resonance_unforced:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle', expected 'wipe:home resonance:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle'
+
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  98.0
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,98.00)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: reusing the stored mesh, 50.0,20.0 to 140.0,98.0 taken at bed 65.0C
+HOTEND: mesh reused, no probe to ramp under, going straight to the print temperature
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=0
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  98.0
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,98.00)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: probing, stored mesh 50.0,20.0 to 140.0,98.0 does not cover 50.0,20.0 to 140.0,100.0
+HOTEND: 150.0C under the bed probe, 218.0C after it
+Updated Mesh Configuration:
+x_count: 4
+y_count: 4
+mesh_x_pps: 2
+mesh_y_pps: 2
+algo: bicubic
+tension: 0.2
+load_cell_probe: tare=0 raw_range=[-199000,201000] trigger_mode=grams
+probe: at 50.000,20.000 bed will contact at z=0.000000
+probe: at 75.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,46.663 bed will contact at z=0.000000
+probe: at 110.000,46.663 bed will contact at z=0.000000
+probe: at 80.000,46.663 bed will contact at z=0.000000
+probe: at 50.000,46.663 bed will contact at z=0.000000
+probe: at 50.000,73.325 bed will contact at z=0.000000
+probe: at 80.000,73.325 bed will contact at z=0.000000
+probe: at 110.000,73.325 bed will contact at z=0.000000
+probe: at 140.000,73.325 bed will contact at z=0.000000
+probe: at 140.000,99.975 bed will contact at z=0.000000
+probe: at 110.000,99.975 bed will contact at z=0.000000
+probe: at 80.000,99.975 bed will contact at z=0.000000
+probe: at 50.000,99.975 bed will contact at z=0.000000
+bed_mesh: Replacing value at no-go index 2 (110.0000, 20.0000): estimated value = 0.000000, estimated w/ z_offset = 0.000000
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  99.97999999999999
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,99.98)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+Mesh Bed Leveling Complete
+save_config: set [bed_mesh default] version = 1
+save_config: set [bed_mesh default] points = 
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+save_config: set [bed_mesh default] x_count = 4
+save_config: set [bed_mesh default] y_count = 4
+save_config: set [bed_mesh default] mesh_x_pps = 2
+save_config: set [bed_mesh default] mesh_y_pps = 2
+save_config: set [bed_mesh default] algo = bicubic
+save_config: set [bed_mesh default] tension = 0.2
+save_config: set [bed_mesh default] min_x = 50.0
+save_config: set [bed_mesh default] max_x = 140.0
+save_config: set [bed_mesh default] min_y = 20.0
+save_config: set [bed_mesh default] max_y = 99.97999999999999
+Bed Mesh state has been saved to profile [default]
+for the current session.  The SAVE_CONFIG command will
+update the printer config file and restart the printer.
+BED MESH: stored 50.0,20.0 to 140.0,99.97999999999999 taken at bed 65.0C
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=1
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  99.97999999999999
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,99.98)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: probing, no usable mesh region from the slicer
+HOTEND: 150.0C under the bed probe, 218.0C after it
+load_cell_probe: tare=0 raw_range=[-199000,201000] trigger_mode=grams
+probe: at 10.000,7.000 bed will contact at z=0.000000
+probe: at 70.000,7.000 bed will contact at z=0.000000
+probe: at 130.000,7.000 bed will contact at z=0.000000
+probe: at 190.000,7.000 bed will contact at z=0.000000
+probe: at 190.000,88.500 bed will contact at z=0.000000
+probe: at 130.000,88.500 bed will contact at z=0.000000
+probe: at 70.000,88.500 bed will contact at z=0.000000
+probe: at 10.000,88.500 bed will contact at z=0.000000
+probe: at 10.000,170.000 bed will contact at z=0.000000
+probe: at 70.000,170.000 bed will contact at z=0.000000
+probe: at 130.000,170.000 bed will contact at z=0.000000
+probe: at 190.000,170.000 bed will contact at z=0.000000
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  3
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  lagrange
+tension :  0.2
+min_x :  10.0
+max_x :  190.0
+min_y :  7.0
+max_y :  170.0
+bed_mesh: Mesh Min: (10.00,7.00) Mesh Max: (190.00,170.00)
+bed_mesh: Mesh grid size - X:10, Y:7
+Mesh X,Y: 10,7
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: lagrange
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+Mesh Bed Leveling Complete
+save_config: set [bed_mesh default] version = 1
+save_config: set [bed_mesh default] points = 
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+save_config: set [bed_mesh default] x_count = 4
+save_config: set [bed_mesh default] y_count = 3
+save_config: set [bed_mesh default] mesh_x_pps = 2
+save_config: set [bed_mesh default] mesh_y_pps = 2
+save_config: set [bed_mesh default] algo = lagrange
+save_config: set [bed_mesh default] tension = 0.2
+save_config: set [bed_mesh default] min_x = 10.0
+save_config: set [bed_mesh default] max_x = 190.0
+save_config: set [bed_mesh default] min_y = 7.0
+save_config: set [bed_mesh default] max_y = 170.0
+Bed Mesh state has been saved to profile [default]
+for the current session.  The SAVE_CONFIG command will
+update the printer config file and restart the printer.
+BED MESH: stored 10.0,7.0 to 190.0,170.0 taken at bed 65.0C
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=1
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000
+PRINT_START_MARK seq=1 phase=home t=0.000
+action:cancel
+PRINT_START_MARK seq=0 phase=start t=0.000
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000
+Unfreezing garbage collection
+Starting Klippy...
+Error getting git version: b'fatal: not a git repository: (null)\n'
+Exception on read /mnt/c/Users/jack/kl-no-resonance/klippy/.version: Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/util.py", line 56, in _try_read_file
+    with open(filename, 'r') as f:
+         ~~~~^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/mnt/c/Users/jack/kl-no-resonance/klippy/.version'
+
+Exception on read /proc/device-tree/model: Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/util.py", line 56, in _try_read_file
+    with open(filename, 'r') as f:
+         ~~~~^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/proc/device-tree/model'
+
+Exception on read /sys/class/dmi/id/product_name: Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/util.py", line 56, in _try_read_file
+    with open(filename, 'r') as f:
+         ~~~~^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/sys/class/dmi/id/product_name'
+
+Args: ['./klippy/klippy.py', 'test/klippy/print_start_phase.cfg', '-i', '/tmp/klt-noreson/_test_.gcode', '-o', '_test_output', '-v', '-d', '/mnt/c/Users/jack/kl-dicts-master/atmega2560.dict', '-l', '_test_.log']
+Git version: '?'
+Branch: ?
+Remote: ?
+Tracked URL: ?
+CPU: 16 core AMD Ryzen 7 6800U with Radeon Graphics
+Device: ?
+Linux: Linux version 6.18.40.1-microsoft-standard-WSL2 (root@71c659030f6c) (gcc (GCC) 13.2.0, GNU ld (GNU Binutils) 2.41) #1 SMP PREEMPT_DYNAMIC Fri Jul 31 22:12:15 UTC 2026
+Python: '3.14.7 (main, Aug 15 2026, 07:18:27) [GCC 15.2.0]'
+Start printer at Mon Oct 12 14:29:21 2026 (1791811761.9 69.1)
+===== Config file =====
+[gcode_macro _PRINT_START_MARK]
+description = Emit one machine-readable PRINT_START timing mark (KAN-201)
+variable_seq = 0
+variable_phase = ''
+variable_phase_t = -1.0
+gcode = 
+	{% set phase = params.PHASE|default("")|string|lower %}
+	{% set me = printer["gcode_macro _PRINT_START_MARK"] %}
+	{% set seq = 0 if phase == "start" else me.seq|int(0) + 1 %}
+	{% set t = printer.toolhead.estimated_print_time|float %}
+	
+	{% set ns = namespace(extra="") %}
+	{% for k, v in params|dictsort %}
+	{% if k|upper != "PHASE" %}
+	{% set ns.extra = ns.extra ~ " " ~ k|lower ~ "=" ~ v %}
+	{% endif %}
+	{% endfor %}
+	
+	{% if phase == "resonance" %}
+	{% set fr = printer["gcode_macro FINETUNE_RESONANCE"] %}
+	{% set ns.extra = ns.extra ~ " swept=" ~ fr.last_swept|default(-1)|int(-1) %}
+	{% elif phase == "mesh" %}
+	{% set bm = printer["gcode_macro _BED_MESH_ENSURE"] %}
+	{% set ns.extra = ns.extra ~ " probed=" ~ bm.last_probed|default(-1)|int(-1) %}
+	{% elif phase == "save_config" %}
+	{% set sc = printer["gcode_macro _SAVE_CONFIG_IF_PENDING"] %}
+	{% set ns.extra = ns.extra ~ " wrote=" ~ sc.last_wrote|default(-1)|int(-1) %}
+	{% endif %}
+	
+	{action_respond_info("PRINT_START_MARK seq=" ~ seq ~ " phase=" ~ phase ~ " t=" ~ "%.3f"|format(t) ~ ns.extra)}
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=seq VALUE={seq}
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=phase VALUE='{phase|tojson}'
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=phase_t VALUE={"%.3f"|format(t)}
+
+[gcode_macro _PRINT_START_PHASE_CLEAR]
+description = Say that no PRINT_START is running, in _PRINT_START_MARK.phase
+gcode = 
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=phase VALUE="''"
+
+[gcode_macro _ON_PRINT_ERROR]
+description = What [virtual_sdcard] on_error_gcode runs when a line of a print file raises
+gcode = 
+	_PRINT_START_PHASE_CLEAR
+	{% if 'heaters' in printer %}
+	TURN_OFF_HEATERS
+	{% endif %}
+
+[gcode_macro PRINT_START]
+description = print startup sequence
+gcode = 
+	{% set BED_TEMP = params.BED|default(65)|float %}
+	{% set READY_TEMP = BED_TEMP - 10 %}
+	
+	
+	
+	
+	
+	{% set PREHEAT_EXTRUDER_TEMP = 135 %}
+	{% set EXTRUDER_TEMP = params.EXTRUDER|default(190)|float %}
+	{% set MATERIAL = params.MATERIAL | upper %}
+	
+	
+	
+	
+	SAVE_GCODE_STATE NAME=STATE_PRINT_START
+	
+	
+	
+	_PRINT_START_MARK PHASE=start BED={BED_TEMP} EXTRUDER={EXTRUDER_TEMP} MATERIAL={MATERIAL}
+	
+	BED_MESH_PROFILE LOAD=default
+	
+	SET_PRINT_STATS_INFO TOTAL_LAYER=100 CURRENT_LAYER=0
+	M73 P0
+	LED_SETUP_PROGRESS
+	
+	M107
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	M140 S{BED_TEMP}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	{% set _nws = printer.configfile.settings.nozzle_wipe_smart
+	if 'configfile' in printer
+	and 'nozzle_wipe_smart' in printer.configfile.settings
+	else {} %}
+	{% set _wt = _nws.wipe_temp|default(0)|float %}
+	{% if _wt > 0 %}
+	M104 S{_wt}
+	{% endif %}
+	
+	G28 PARK=0
+	_PRINT_START_MARK PHASE=home
+	
+	M73 P20
+	
+	NOZZLE_WIPE_SMART
+	_PRINT_START_MARK PHASE=wipe
+	
+	M73 P40
+	
+	
+	
+	
+	
+	
+	
+	G28 Z PARK=0 X_OFFSET=-5
+	_PRINT_START_MARK PHASE=home_z
+	
+	M104 S{PREHEAT_EXTRUDER_TEMP}
+	
+	
+	
+	FINETUNE_RESONANCE
+	_PRINT_START_MARK PHASE=resonance
+	
+	M73 P50
+	
+	IF_BED_TEMP_ANTI_OOZE_NOZZLE_DOCK TEMP={READY_TEMP}
+	_PRINT_START_MARK PHASE=dock_pre_mesh
+	
+	TEMPERATURE_WAIT SENSOR="heater_bed" MINIMUM={READY_TEMP}
+	_PRINT_START_MARK PHASE=bed_wait
+	
+	M73 P60
+	
+	G91
+	G0 Z10 F200
+	G90
+	G0 Y60 F7800
+	
+	
+	{% if params.MESH_MIN is defined and params.MESH_MAX is defined %}
+	
+	
+	{% set _min_in = params.MESH_MIN.split(',') %}
+	{% set _max_in = params.MESH_MAX.split(',') %}
+	{% set in_min_x = _min_in[0]|float %}
+	{% set in_min_y = _min_in[1]|float %}
+	{% set in_max_x = _max_in[0]|float %}
+	{% set in_max_y = _max_in[1]|float %}
+	
+	
+	
+	{% set cfg_min_raw = printer.configfile.settings['bed_mesh']['mesh_min'] %}
+	{% set cfg_max_raw = printer.configfile.settings['bed_mesh']['mesh_max'] %}
+	
+	{% if cfg_min_raw is string %}
+	{% set _cfg_min = cfg_min_raw.split(',') %}
+	{% set cfg_min_x = _cfg_min[0]|float %}
+	{% set cfg_min_y = _cfg_min[1]|float %}
+	{% else %}
+	{% set cfg_min_x = cfg_min_raw[0]|float %}
+	{% set cfg_min_y = cfg_min_raw[1]|float %}
+	{% endif %}
+	
+	{% if cfg_max_raw is string %}
+	{% set _cfg_max = cfg_max_raw.split(',') %}
+	{% set cfg_max_x = _cfg_max[0]|float %}
+	{% set cfg_max_y = _cfg_max[1]|float %}
+	{% else %}
+	{% set cfg_max_x = cfg_max_raw[0]|float %}
+	{% set cfg_max_y = cfg_max_raw[1]|float %}
+	{% endif %}
+	
+	
+	{% set mesh_min_x = [ [in_min_x, cfg_min_x] | max, cfg_max_x ] | min %}
+	{% set mesh_min_y = [ [in_min_y, cfg_min_y] | max, cfg_max_y ] | min %}
+	{% set mesh_max_x = [ [in_max_x, cfg_min_x] | max, cfg_max_x ] | min %}
+	{% set mesh_max_y = [ [in_max_y, cfg_min_y] | max, cfg_max_y ] | min %}
+	
+	
+	{% if mesh_max_x < mesh_min_x %}
+	{% set _t = mesh_min_x %}{% set mesh_min_x = mesh_max_x %}{% set mesh_max_x = _t %}
+	{% endif %}
+	{% if mesh_max_y < mesh_min_y %}
+	{% set _t = mesh_min_y %}{% set mesh_min_y = mesh_max_y %}{% set mesh_max_y = _t %}
+	{% endif %}
+	
+	
+	{% set width_x = mesh_max_x - mesh_min_x %}
+	{% set depth_y = mesh_max_y - mesh_min_y %}
+	{% set step = 37.9 %}
+	{% set eps = 0.0001 %}
+	
+	
+	{% set pc_x = (((width_x + step - eps) / step) | int) + 1 %}
+	{% set pc_y = (((depth_y + step - eps) / step) | int) + 1 %}
+	
+	
+	{% if pc_x < 3 %}
+	{% set pc_x = 3 %}
+	{% endif %}
+	{% if pc_y < 3 %}
+	{% set pc_y = 3 %}
+	{% endif %}
+	
+	{% if pc_x > 6 %}
+	{% set pc_x = 6 %}
+	{% endif %}
+	{% if pc_y > 5 %}
+	{% set pc_y = 5 %}
+	{% endif %}
+	
+	
+	{% set algo = params.ALGORITHM|default("bicubic") %}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	_BED_MESH_PLAN BED={BED_TEMP} MESH_MIN={mesh_min_x},{mesh_min_y} MESH_MAX={mesh_max_x},{mesh_max_y} PROBE_COUNT={pc_x},{pc_y}
+	_HOTEND_RAMP_UNDER_MESH MATERIAL={MATERIAL} TARGET={EXTRUDER_TEMP + 3} FLOOR={PREHEAT_EXTRUDER_TEMP}
+	
+	
+	_BED_MESH_ENSURE BED={BED_TEMP} MESH_MIN={mesh_min_x},{mesh_min_y} MESH_MAX={mesh_max_x},{mesh_max_y} PROBE_COUNT={pc_x},{pc_y} ALGORITHM={algo}
+	{% else %}
+	
+	
+	
+	_BED_MESH_PLAN BED={BED_TEMP}
+	_HOTEND_RAMP_UNDER_MESH MATERIAL={MATERIAL} TARGET={EXTRUDER_TEMP + 3} FLOOR={PREHEAT_EXTRUDER_TEMP}
+	_BED_MESH_ENSURE BED={BED_TEMP}
+	{% endif %}
+	
+	
+	
+	
+	
+	
+	
+	
+	_PRINT_START_MARK PHASE=mesh
+	_SAVE_CONFIG_IF_PENDING
+	_PRINT_START_MARK PHASE=save_config
+	
+	M73 P80
+	
+	ANTI_OOZE_NOZZLE_DOCK
+	_PRINT_START_MARK PHASE=dock
+	
+	
+	
+	
+	
+	
+	M104 S{EXTRUDER_TEMP + 3}
+	TEMPERATURE_WAIT SENSOR="extruder" MINIMUM={180}
+	_PRINT_START_MARK PHASE=hotend_wait_180
+	G1 E-1.0 F300
+	
+	TEMPERATURE_WAIT SENSOR="extruder" MINIMUM={EXTRUDER_TEMP-0.5}
+	_PRINT_START_MARK PHASE=hotend_wait_target
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	M104 S{EXTRUDER_TEMP}
+	M190 S{BED_TEMP}
+	_PRINT_START_MARK PHASE=bed_settle
+	
+	
+	G91
+	G0 Z10 F200
+	
+	G90
+	G0 X130.0 Y2.0 F7800
+	
+	M73 P100
+	
+	RESTORE_GCODE_STATE NAME=STATE_PRINT_START
+	
+	{% set zoff = printer.configfile.settings.load_cell_probe.z_offset|float %}
+	SET_GCODE_OFFSET Z={zoff}
+	
+	
+	G1 E1.0 F300
+	
+	LED_PRINTING
+	
+	
+	
+	
+	
+	_PRINT_START_MARK PHASE=handover
+	
+	_PRINT_START_PHASE_CLEAR
+	
+	M73 P0
+
+[gcode_macro _HOTEND_RAMP_UNDER_MESH]
+description = Take the hotend part of the way to the print temperature while the bed is being probed, so that part of the ramp is not paid for with the user watching
+variable_ramp_table = 
+	{
+	"PLA"       : 150,
+	"PLA-CF"    : 150,
+	"PETG"      : 170,
+	"PETG-CF"   : 170,
+	"ABS"       : 190,
+	"ABS-CF"    : 190,
+	"ASA"       : 190,
+	"ASA-CF"    : 190,
+	"PC+ABS"    : 195,
+	"PC+ABS-CF" : 195,
+	"PC"        : 210,
+	"PC+CF"     : 210,
+	"PA"        : 200,
+	"PA6"       : 200,
+	"PA6-CF"    : 200,
+	"TPU"       : 150,
+	"TPU-90A"   : 150,
+	"TPU-95A"   : 150,
+	}
+variable_unknown_material_c = 0
+gcode = 
+	
+	{% set me = printer["gcode_macro _HOTEND_RAMP_UNDER_MESH"] %}
+	{% set table = me.ramp_table if me.ramp_table is mapping else {} %}
+	{% set material = params.MATERIAL|default("")|string|upper %}
+	
+	
+	
+	{% set target = params.TARGET|default('')|float(-1) %}
+	{% set floor = params.FLOOR|default('')|float(-1) %}
+	
+	
+	
+	
+	{% set plan = printer["gcode_macro _BED_MESH_PLAN"] if "gcode_macro _BED_MESH_PLAN" in printer else {} %}
+	{% set will_probe = plan.will_probe|default(1)|int(1) %}
+	
+	{% set want = table[material]|default('')|float(-1) if material in table
+	else me.unknown_material_c|default('')|float(-1) %}
+	
+	
+	{% set ramp = [want, target]|min %}
+	
+	{% if will_probe != 1 %}
+	{action_respond_info("HOTEND: mesh reused, no probe to ramp under, going straight to the print temperature")}
+	{% elif target <= 0 %}
+	{action_respond_info("HOTEND: no print temperature given, holding the preheat")}
+	{% elif want <= 0 %}
+	{action_respond_info("HOTEND: no ooze limit known for material '" ~ material ~ "', holding the preheat")}
+	{% elif ramp <= floor %}
+	{action_respond_info("HOTEND: preheat is already at or above the " ~ ramp ~ "C limit for this print, holding it")}
+	{% else %}
+	M104 S{ramp}
+	{action_respond_info("HOTEND: " ~ ramp ~ "C under the bed probe, " ~ target ~ "C after it")}
+	{% endif %}
+
+[gcode_macro IF_BED_TEMP_ANTI_OOZE_NOZZLE_DOCK]
+description = Dock nozzle only if current bed temp is below TEMP (anti-ooze)
+gcode = 
+	{% set threshold = params.TEMP|float %}
+	{% set bed_now = printer.heater_bed.temperature|float %}
+	
+	{% if bed_now < threshold %}
+	ANTI_OOZE_NOZZLE_DOCK
+	{% endif %}
+
+[gcode_macro CANCEL_PRINT]
+description = Cancel the actual running print
+rename_existing = CANCEL_PRINT_BASE
+gcode = 
+	
+	_PRINT_START_PHASE_CLEAR
+	CANCEL_PRINT_BASE
+	
+	CLEAR_PAUSE
+	PRINT_END
+
+[gcode_macro PAUSE]
+description = Pause the actual running print
+rename_existing = PAUSE_BASE
+variable_extrude = 1.0
+variable_saved_hotend_target = 0.0
+gcode = 
+	LED_INFO
+	
+	
+	
+	
+	
+	
+	{% set tgt = printer.extruder.target|float %}
+	{% if not printer.pause_resume.is_paused %}
+	SET_GCODE_VARIABLE MACRO=PAUSE VARIABLE=saved_hotend_target VALUE={tgt}
+	{% endif %}
+	
+	
+	{% set E = printer["gcode_macro PAUSE"].extrude|float %}
+	
+	
+	{% set x_park = printer.toolhead.axis_maximum.x|float - 5.0 %}
+	{% set y_park = printer.toolhead.axis_maximum.y|float - 5.0 %}
+	
+	{% set max_z = printer.toolhead.axis_maximum.z|float %}
+	{% set act_z = printer.toolhead.position.z|float %}
+	{% if act_z < (max_z - 2.0) %}
+	{% set z_safe = 2.0 %}
+	{% else %}
+	{% set z_safe = max_z - act_z %}
+	{% endif %}
+	
+	PAUSE_BASE
+	G91
+	{% if printer.extruder.can_extrude|lower == 'true' %}
+	G1 E-{E} F2100
+	{% else %}
+	{action_respond_info("Extruder not hot enough")}
+	{% endif %}
+	{% if "xyz" in printer.toolhead.homed_axes %}
+	G1 Z{z_safe} F900
+	G90
+	G1 X{x_park} Y{y_park} F6000
+	{% else %}
+	{action_respond_info("Printer not homed")}
+	{% endif %}
+
+[gcode_macro RESUME]
+description = Resume the actual running print
+rename_existing = RESUME_BASE
+gcode = 
+	LED_PRINTING
+	
+	{% if 'VELOCITY' in params|upper %}
+	{% set get_params = ('VELOCITY=' + params.VELOCITY)  %}
+	{%else %}
+	{% set get_params = "" %}
+	{% endif %}
+	
+	_RESUME_RESTORE_HOTEND
+	_RESUME_UNRETRACT
+	RESUME_BASE {get_params}
+
+[gcode_macro _RESUME_RESTORE_HOTEND]
+description = Put back the hot-end target PAUSE recorded, and wait for it
+gcode = 
+	{% set saved = printer["gcode_macro PAUSE"].saved_hotend_target|float %}
+	{% set now = printer.extruder.target|float %}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	{% if printer.pause_resume.is_paused and saved > 0 and now < saved %}
+	{action_respond_info("RESUME: reheating hot end to " ~ saved ~ "C")}
+	M104 S{saved}
+	
+	
+	
+	TEMPERATURE_WAIT SENSOR="extruder" MINIMUM={saved - 1}
+	{% endif %}
+
+[gcode_macro _RESUME_UNRETRACT]
+description = The guarded un-retract RESUME has always done
+gcode = 
+	{% set E = printer["gcode_macro PAUSE"].extrude|float %}
+	{% if printer.extruder.can_extrude|lower == 'true' %}
+	G91
+	G1 E{E} F2100
+	{% else %}
+	{action_respond_info("Extruder not hot enough")}
+	{% endif %}
+
+[gcode_macro PRINT_END]
+description = print finish sequence
+gcode = 
+	{% set th = printer.toolhead %}
+	{% set x_safe = th.position.x + 20 * (1 if th.axis_maximum.x - th.position.x > 20 else -1) %}
+	{% set y_safe = th.position.y + 20 * (1 if th.axis_maximum.y - th.position.y > 20 else -1) %}
+	{% set z_safe = [th.position.z + 6, th.axis_maximum.z]|min %}
+	{% set y_final = th.axis_maximum.y - 1 %}
+	{% set z_final = [th.position.z + 50, th.axis_maximum.z]|min %}
+	
+	
+	
+	_PRINT_START_PHASE_CLEAR
+	SAVE_GCODE_STATE NAME=STATE_PRINT_END
+	M400
+	LED_COMPLETE
+	
+	
+	
+	
+	
+	
+	
+	
+	{% if printer.extruder.can_extrude|lower == 'true' %}
+	G92 E0
+	G1 E-5.0 F3600
+	{% else %}
+	{action_respond_info("PRINT_END: extruder below min_extrude_temp, skipping retract")}
+	{% endif %}
+	TURN_OFF_HEATERS
+	M107
+	G90
+	G0 Z{z_safe} F600
+	
+	M400
+	
+	G90
+	G0 X195 Y10 F7800
+	G0 Z{z_final} F600
+	CUT_FILAMENT
+	
+	M84
+	RESTORE_GCODE_STATE NAME=STATE_PRINT_END
+
+[gcode_macro SPEED_SLOW_PRE_PURGE_FOR_TPU]
+description = If MATERIAL is TPU, slow overall speed to 10% (M220 S10) for purge
+gcode = 
+	{% set mat = params.MATERIAL|default("")|string|upper %}
+	{% if "TPU" in mat %}
+	M220 S30
+	{% endif %}
+
+[gcode_macro SPEED_NORMAL__POST_PURGE_FOR_TPU]
+description = If MATERIAL is TPU, restore overall speed to 100% (M220 S100) after purge
+gcode = 
+	{% set mat = params.MATERIAL|default("")|string|upper %}
+	{% if "TPU" in mat %}
+	M220 S100
+	{% endif %}
+
+[gcode_macro CALIBRATE_HEATING_HOTEND]
+description = "Calibrate the tuning of the hotend for more accurate temperature control"
+gcode = 
+	
+	
+	
+	
+	PID_CALIBRATE HEATER=extruder TARGET=220
+
+[gcode_macro CALIBRATE_HEATING_BED]
+description = "Calibrate the tuning of the bed for more accurate temperature control"
+gcode = 
+	
+	
+	
+	
+	
+	MPC_CALIBRATE HEATER=heater_bed USE_DELTA=1 TARGET=90 FAN_BREAKPOINTS=6
+
+[gcode_macro PROBE_CALIBRATE]
+rename_existing = PROBE_CALIBRATE_
+gcode = 
+	CALIBRATE_PROBE
+
+[gcode_macro CALIBRATE_PROBE]
+description = "Calibrate the Probes Z Offset"
+gcode = 
+	RESPOND TYPE=command MSG="action:prompt_begin Probe Calibrate"
+	
+	RESPOND TYPE=command MSG="action:prompt_text Please fetch a piece of paper to perform Probe Z Offset Calibration"
+	
+	
+	RESPOND TYPE=command MSG="action:prompt_footer_button I Have Paper, Continue|_DO_CALIBRATE_PROBE|primary"
+	RESPOND TYPE=command MSG="action:prompt_footer_button Help|_HELP_CALIBRATE_PROBE|info"
+	RESPOND TYPE=command MSG="action:prompt_footer_button Cancel|_CLOSE_CALIBRATE_PROBE|error"
+	
+	RESPOND TYPE=command MSG="action:prompt_show"
+	
+	G28 O
+	G90
+	G1 X100 Y100
+
+[gcode_macro _CLOSE_CALIBRATE_PROBE]
+gcode = 
+	RESPOND TYPE=command MSG="action:prompt_end"
+
+[gcode_macro _HELP_CALIBRATE_PROBE]
+gcode = 
+	RESPOND TYPE=command MSG="action:prompt_begin How to Calibrate the Probe"
+	
+	RESPOND TYPE=command MSG="action:prompt_text 1) Ensure the nozzle is clear of any debris"
+	
+	RESPOND TYPE=command MSG="action:prompt_text 2) Place the paper between the nozzle and the bed"
+	RESPOND TYPE=command MSG="action:prompt_text 3) Lower the nozzle using the on screen buttons until it just catches the bed between the bed and nozzle"
+	
+	RESPOND TYPE=command MSG="action:prompt_footer_button I Have Paper, Continue|_DO_CALIBRATE_PROBE|primary"
+	RESPOND TYPE=command MSG="action:prompt_footer_button Cancel|_CLOSE_CALIBRATE_PROBE|error"
+	
+	RESPOND TYPE=command MSG="action:prompt_show"
+
+[gcode_macro _DO_CALIBRATE_PROBE]
+gcode = 
+	_CLOSE_CALIBRATE_PROBE
+	PROBE_CALIBRATE_
+
+[gcode_macro FINETUNE_RESONANCE]
+description = Sweep ±10 Hz around the saved input shaper freqs, only when the stored calibration is no longer trusted
+variable_recalibrate_every_prints = 25
+variable_sweep_span_hz = 10
+variable_swept_this_session = 0
+variable_last_swept = -1
+gcode = 
+	{% if params.FORCE|default(0)|int == 1 %}
+	_TEST_RECORD AT=resonance
+	{% else %}
+	_TEST_RECORD AT=resonance_unforced
+	{% endif %}
+	SET_GCODE_VARIABLE MACRO=FINETUNE_RESONANCE VARIABLE=last_swept VALUE=0
+
+[gcode_macro RESET_RESONANCE_CALIBRATION]
+description = "Discard the stored resonance calibration so the next print re-runs the sweep"
+gcode = 
+	SAVE_VARIABLE VARIABLE=resonance_valid VALUE=0
+	SAVE_VARIABLE VARIABLE=resonance_prints VALUE=0
+	SET_GCODE_VARIABLE MACRO=FINETUNE_RESONANCE VARIABLE=swept_this_session VALUE=0
+	{action_respond_info("Resonance calibration discarded, the next print will re-run the sweep")}
+
+[gcode_macro _BED_MESH_INVALIDATE]
+description = Mark the stored bed mesh record untrusted, without a user message
+gcode = 
+	SAVE_VARIABLE VARIABLE=mesh_valid VALUE=0
+
+[gcode_macro RESET_MESH_CALIBRATION]
+description = "Discard the stored bed mesh record so the next print re-probes the bed"
+gcode = 
+	_BED_MESH_INVALIDATE
+	{action_respond_info("Bed mesh record discarded, the next print will probe the bed")}
+
+[gcode_macro RESET_CALIBRATION]
+description = "Discard every stored calibration record so the next print re-derives them"
+gcode = 
+	RESET_RESONANCE_CALIBRATION
+	RESET_MESH_CALIBRATION
+
+[gcode_macro _BED_MESH_RECORD]
+description = Record the region and bed temperature of the mesh that is loaded right now
+gcode = 
+	
+	
+	
+	
+	{% set bm = printer.bed_mesh if 'bed_mesh' in printer else {} %}
+	{% set loaded = bm.profile_name|default("")|string %}
+	
+	
+	
+	{% set _min = bm.mesh_min|default([0, 0]) %}
+	{% set _max = bm.mesh_max|default([0, 0]) %}
+	{% set min_x = _min[0]|default('')|float(0) %}
+	{% set min_y = _min[1]|default('')|float(0) %}
+	{% set max_x = _max[0]|default('')|float(0) %}
+	{% set max_y = _max[1]|default('')|float(0) %}
+	
+	
+	
+	{% set bed = params.BED|default('')|float(-999) %}
+	
+	{% if loaded != "" and max_x > min_x and max_y > min_y and bed > -998 %}
+	SAVE_VARIABLE VARIABLE=mesh_min_x VALUE={min_x}
+	SAVE_VARIABLE VARIABLE=mesh_min_y VALUE={min_y}
+	SAVE_VARIABLE VARIABLE=mesh_max_x VALUE={max_x}
+	SAVE_VARIABLE VARIABLE=mesh_max_y VALUE={max_y}
+	SAVE_VARIABLE VARIABLE=mesh_bed_temp VALUE={bed}
+	
+	
+	SAVE_VARIABLE VARIABLE=mesh_valid VALUE=1
+	{action_respond_info("BED MESH: stored " ~ min_x ~ "," ~ min_y ~ " to " ~ max_x ~ "," ~ max_y ~ " taken at bed " ~ bed ~ "C")}
+	{% else %}
+	_BED_MESH_INVALIDATE
+	{action_respond_info("BED MESH: nothing usable to record, the next print will probe the bed")}
+	{% endif %}
+
+[gcode_macro _BED_MESH_PLAN]
+description = Decide whether the bed is about to be probed, and publish that decision before anything acts on it
+variable_mesh_temp_band_c = 5
+variable_mesh_edge_slack_mm = 0.05
+variable_revalidate_after_boot = 1
+variable_checked_this_session = 0
+variable_will_probe = 1
+variable_bounds_ok = 0
+variable_points = []
+gcode = 
+	
+	{% set me = printer["gcode_macro _BED_MESH_PLAN"] %}
+	{% set band = me.mesh_temp_band_c|float %}
+	{% set slack = me.mesh_edge_slack_mm|float(0) %}
+	
+	
+	
+	{% set eps = 0.0001 %}
+	{% set boot_gate = 1 if me.revalidate_after_boot|int(0) == 1
+	and me.checked_this_session|int(0) == 0 else 0 %}
+	{% set force = params.FORCE|default(0)|int(0) %}
+	{% set bed = params.BED|default('')|float(-999) %}
+	
+	
+	
+	
+	{% set _rmin = (params.MESH_MIN|default("")|string).split(',') %}
+	{% set _rmax = (params.MESH_MAX|default("")|string).split(',') %}
+	{% set r_min_x = _rmin[0]|default('')|float(-999999) %}
+	{% set r_min_y = _rmin[1]|default('')|float(-999999) %}
+	{% set r_max_x = _rmax[0]|default('')|float(999999) %}
+	{% set r_max_y = _rmax[1]|default('')|float(999999) %}
+	{% set req_ok = 1 if r_min_x > -999998 and r_min_y > -999998
+	and r_max_x < 999998 and r_max_y < 999998
+	and r_max_x >= r_min_x and r_max_y >= r_min_y else 0 %}
+	
+	
+	
+	{% set saved = printer.save_variables.variables if 'save_variables' in printer else {} %}
+	{% set valid = saved.mesh_valid|default(0)|int(0) %}
+	{% set s_min_x = saved.mesh_min_x|default('')|float(999999) %}
+	{% set s_min_y = saved.mesh_min_y|default('')|float(999999) %}
+	{% set s_max_x = saved.mesh_max_x|default('')|float(-999999) %}
+	{% set s_max_y = saved.mesh_max_y|default('')|float(-999999) %}
+	{% set s_temp = saved.mesh_bed_temp|default('')|float(-999) %}
+	{% set covers_stored = 1 if s_min_x <= r_min_x + eps and s_min_y <= r_min_y + eps
+	and s_max_x >= r_max_x - slack - eps
+	and s_max_y >= r_max_y - slack - eps else 0 %}
+	{% set temp_ok = 1 if bed > -998 and s_temp > -998
+	and (bed - s_temp)|abs <= band else 0 %}
+	
+	
+	
+	
+	
+	
+	{% set bm = printer.bed_mesh if 'bed_mesh' in printer else {} %}
+	{% set loaded = bm.profile_name|default("")|string %}
+	{% set _lmin = bm.mesh_min|default([999999, 999999]) %}
+	{% set _lmax = bm.mesh_max|default([-999999, -999999]) %}
+	{% set l_min_x = _lmin[0]|default('')|float(999999) %}
+	{% set l_min_y = _lmin[1]|default('')|float(999999) %}
+	{% set l_max_x = _lmax[0]|default('')|float(-999999) %}
+	{% set l_max_y = _lmax[1]|default('')|float(-999999) %}
+	{% set covers_loaded = 1 if l_min_x <= r_min_x + eps and l_min_y <= r_min_y + eps
+	and l_max_x >= r_max_x - slack - eps
+	and l_max_y >= r_max_y - slack - eps else 0 %}
+	
+	{% if force == 1 %}
+	{% set reason = "requested" %}
+	{% elif req_ok == 0 %}
+	{% set reason = "no usable mesh region from the slicer" %}
+	{% elif bed <= -998 %}
+	{% set reason = "no bed temperature given" %}
+	{% elif valid != 1 %}
+	{% set reason = "no trusted stored mesh" %}
+	{% elif boot_gate == 1 %}
+	{% set reason = "first print since startup" %}
+	{% elif s_min_x > 999998 or s_min_y > 999998 or s_max_x < -999998 or s_max_y < -999998 %}
+	{% set reason = "the stored mesh region is missing or unreadable" %}
+	{% elif s_temp <= -998 %}
+	{% set reason = "the stored mesh has no readable bed temperature" %}
+	{% elif covers_stored == 0 %}
+	{% set reason = "stored mesh " ~ s_min_x ~ "," ~ s_min_y ~ " to " ~ s_max_x ~ "," ~ s_max_y ~ " does not cover " ~ r_min_x ~ "," ~ r_min_y ~ " to " ~ r_max_x ~ "," ~ r_max_y %}
+	{% elif temp_ok == 0 %}
+	{% set reason = "bed " ~ bed ~ "C is more than " ~ band ~ "C from the " ~ s_temp ~ "C the stored mesh was taken at" %}
+	{% elif loaded == "" %}
+	{% set reason = "no mesh profile is loaded" %}
+	{% elif covers_loaded == 0 %}
+	{% set reason = "the loaded mesh does not cover the requested region" %}
+	{% else %}
+	{% set reason = "" %}
+	{% endif %}
+	
+	{% if reason != "" %}
+	{action_respond_info("BED MESH: probing, " ~ reason)}
+	{% else %}
+	{action_respond_info("BED MESH: reusing the stored mesh, " ~ s_min_x ~ "," ~ s_min_y ~ " to " ~ s_max_x ~ "," ~ s_max_y ~ " taken at bed " ~ s_temp ~ "C")}
+	{% endif %}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=will_probe VALUE={1 if reason != "" else 0}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=bounds_ok VALUE={req_ok}
+	
+	
+	
+	
+	{% set cfg = printer.configfile.settings.bed_mesh
+	if 'configfile' in printer
+	and 'bed_mesh' in printer.configfile.settings else {} %}
+	{% set pc = params.PROBE_COUNT|default("")|string %}
+	{% if req_ok == 1 and pc != "" %}
+	{% set p_min = [r_min_x, r_min_y] %}
+	{% set p_max = [r_max_x, r_max_y] %}
+	{% set p_cnt = pc.split(',') %}
+	{% else %}
+	
+	
+	{% set _c = cfg.mesh_min|default([0, 0]) %}
+	{% set p_min = _c.split(',') if _c is string else _c %}
+	{% set _c = cfg.mesh_max|default([0, 0]) %}
+	{% set p_max = _c.split(',') if _c is string else _c %}
+	{% set _c = cfg.probe_count|default([0, 0]) %}
+	{% set p_cnt = _c.split(',') if _c is string
+	else ([_c] if _c is number else _c) %}
+	{% endif %}
+	{% set min_x = p_min[0]|float(0) %}
+	{% set min_y = p_min[1]|float(0) %}
+	{% set max_x = p_max[0]|float(0) %}
+	{% set max_y = p_max[1]|float(0) %}
+	{% set x_cnt = p_cnt[0]|int(0) %}
+	{% set y_cnt = (p_cnt[1] if p_cnt|length > 1 else p_cnt[0])|int(0) %}
+	
+	
+	{% set x_dist = ((max_x - min_x) / [x_cnt - 1, 1]|max)|round(2, 'floor') %}
+	{% set y_dist = ((max_y - min_y) / [y_cnt - 1, 1]|max)|round(2, 'floor') %}
+	{% set top_x = min_x + x_dist * (x_cnt - 1) %}
+	
+	{% set ng = namespace(regions=[]) %}
+	{% for i in range(1, 100) %}
+	{% set _a = cfg['no_go_region_%d_min' % i] %}
+	{% set _b = cfg['no_go_region_%d_max' % i] %}
+	{% if _a is defined and _b is defined and _a and _b %}
+	{% set ax = _a[0]|float %}
+	{% set ay = _a[1]|float %}
+	{% set bx = _b[0]|float %}
+	{% set by = _b[1]|float %}
+	{% set ng.regions = ng.regions
+	+ [[[ax, bx]|min, [ay, by]|min, [ax, bx]|max, [ay, by]|max]] %}
+	{% endif %}
+	{% endfor %}
+	{% set tol = cfg.no_go_boundary_tolerance|default(0)|float(0) %}
+	{% set e = 0.000001 %}
+	
+	{% set ns = namespace(points=[], y=min_y) %}
+	{% if reason != "" and x_cnt >= 3 and y_cnt >= 3
+	and x_dist >= 1 and y_dist >= 1 %}
+	{% for i in range(y_cnt) %}
+	{% for j in range(x_cnt) %}
+	{% set px = min_x + j * x_dist if i % 2 == 0
+	else top_x - j * x_dist %}
+	{% set pt = namespace(x=px, y=ns.y, keep=1, hit=0, done=0) %}
+	{% for r in ng.regions %}
+	{% if pt.hit == 0 and r[0] - e <= px <= r[2] + e
+	and r[1] - e <= ns.y <= r[3] + e %}
+	{% set pt.hit = 1 %}
+	{% set pt.keep = 0 %}
+	
+	{% set cands = [[px - r[0], r[0], ns.y],
+	[r[2] - px, r[2], ns.y],
+	[ns.y - r[1], px, r[1]],
+	[r[3] - ns.y, px, r[3]]]|sort(attribute='0') %}
+	{% for c in cands if tol > 0 %}
+	{% if pt.done == 0 and c[0] > tol + e %}
+	{% set pt.done = 1 %}
+	{% elif pt.done == 0
+	and min_x - e <= c[1] <= top_x + e
+	and min_y - e <= c[2] <= max_y + e %}
+	{% set pt.x = c[1] %}
+	{% set pt.y = c[2] %}
+	{% set pt.keep = 1 %}
+	{% set pt.done = 1 %}
+	{% endif %}
+	{% endfor %}
+	{% endif %}
+	{% endfor %}
+	{% if pt.keep == 1 %}
+	{% set ns.points = ns.points
+	+ [[pt.x|round(2), pt.y|round(2)]] %}
+	{% endif %}
+	{% endfor %}
+	{% set ns.y = ns.y + y_dist %}
+	{% endfor %}
+	{% endif %}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=points VALUE='{ns.points|tojson}'
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=probed_count VALUE=0
+
+[gcode_macro _BED_MESH_ENSURE]
+description = Carry out the plan _BED_MESH_PLAN published, probing the requested region or leaving the loaded mesh alone
+variable_last_probed = -1
+variable_probed_count = 0
+gcode = 
+	
+	
+	
+	
+	
+	{% set plan = printer["gcode_macro _BED_MESH_PLAN"] if "gcode_macro _BED_MESH_PLAN" in printer else {} %}
+	{% set will_probe = plan.will_probe|default(1)|int(1) %}
+	{% set bounds_ok = plan.bounds_ok|default(0)|int(0) %}
+	{% set pc = params.PROBE_COUNT|default("")|string %}
+	{% set algo = params.ALGORITHM|default("bicubic", true)|string %}
+	{% set bed = params.BED|default('')|float(-999) %}
+	{% set have_bounds = 1 if params.MESH_MIN is defined and params.MESH_MAX is defined else 0 %}
+	{% set n_points = plan.points|default([])|length %}
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=probed_count VALUE=0
+	
+	{% if will_probe == 1 %}
+	
+	
+	
+	_BED_MESH_INVALIDATE
+	BED_MESH_CLEAR
+	{% if bounds_ok == 1 and have_bounds == 1 and pc != "" %}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	BED_MESH_CALIBRATE MESH_MIN={params.MESH_MIN} MESH_MAX={params.MESH_MAX} PROBE_COUNT={pc} ALGORITHM={algo} ADAPTIVE=0 ADAPTIVE_MARGIN=0 LIFT_SPEED=15 TAIL=0.05 MCUTARE=1 LIFTLAST=1 ZLEAD=10
+	{% else %}
+	
+	
+	BED_MESH_CALIBRATE LIFT_SPEED=15 TAIL=0.05 MCUTARE=1 LIFTLAST=1 ZLEAD=10
+	{% endif %}
+	_BED_MESH_RECORD BED={bed}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=probed_count VALUE={n_points}
+	
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=checked_this_session VALUE=1
+	{% else %}
+	
+	
+	{% endif %}
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=last_probed VALUE={will_probe}
+	
+	
+	
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=will_probe VALUE=1
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=bounds_ok VALUE=0
+
+[gcode_macro _SAVE_CONFIG_IF_PENDING]
+description = Write staged calibration to disk, but only when something has actually been staged
+variable_last_wrote = -1
+gcode = 
+	_TEST_RECORD AT=save_config
+	SET_GCODE_VARIABLE MACRO=_SAVE_CONFIG_IF_PENDING VARIABLE=last_wrote VALUE=0
+
+[stepper_x]
+step_pin = PF0
+dir_pin = PF1
+enable_pin = !PD7
+microsteps = 16
+rotation_distance = 40
+endstop_pin = ^PE5
+position_endstop = 0
+position_max = 200
+homing_speed = 50
+
+[stepper_y]
+step_pin = PF6
+dir_pin = !PF7
+enable_pin = !PF2
+microsteps = 16
+rotation_distance = 40
+endstop_pin = ^PJ1
+position_endstop = 0
+position_max = 200
+homing_speed = 50
+
+[stepper_z]
+step_pin = PL3
+dir_pin = PL1
+enable_pin = !PK0
+microsteps = 16
+rotation_distance = 8
+endstop_pin = PK1
+position_endstop = 0.0
+position_max = 200
+
+[extruder]
+step_pin = PA4
+dir_pin = PA6
+enable_pin = !PA2
+microsteps = 16
+rotation_distance = 33.5
+nozzle_diameter = 0.400
+filament_diameter = 1.750
+heater_pin = PB4
+sensor_type = EPCOS 100K B57560G104F
+sensor_pin = PK5
+control = pid
+pid_kp = 22.2
+pid_ki = 1.08
+pid_kd = 114
+min_temp = 0
+max_temp = 250
+min_extrude_temp = 0
+
+[heater_bed]
+heater_pin = PH5
+sensor_type = EPCOS 100K B57560G104F
+sensor_pin = PK6
+control = watermark
+min_temp = 0
+max_temp = 130
+
+[mcu]
+serial = /dev/ttyACM0
+
+[printer]
+kinematics = cartesian
+max_velocity = 300
+max_accel = 3000
+max_z_velocity = 15
+max_z_accel = 100
+
+[load_cell_probe]
+z_offset = 0
+sensor_type = ads1220
+speed = 10.0
+cs_pin = PJ2
+data_ready_pin = PJ3
+counts_per_gram = 100
+reference_tare_counts = 1000
+drift_filter_cutoff_frequency = 0.8
+buzz_filter_cutoff_frequency = 100.0
+notch_filter_frequencies = 50, 60
+
+[bed_mesh]
+speed = 250
+horizontal_move_z = 5
+mesh_min = 10, 7
+mesh_max = 190, 170
+probe_count = 4, 3
+no_go_traverse_z = 6
+no_go_region_1_min = 75, 0
+no_go_region_1_max = 125, 34
+no_go_boundary_tolerance = 10
+
+[bed_mesh default]
+version = 1
+points = 
+	0.0, 0.0, 0.0, 0.0
+	0.0, 0.0, 0.0, 0.0
+	0.0, 0.0, 0.0, 0.0
+x_count = 4
+y_count = 3
+mesh_x_pps = 2
+mesh_y_pps = 2
+algo = lagrange
+tension = 0.2
+min_x = 10.0
+max_x = 190.0
+min_y = 7.0
+max_y = 170.0
+
+[save_variables]
+filename = /tmp/klippy_test_print_start_phase_variables.cfg
+
+[print_stats]
+
+[pause_resume]
+
+[display_status]
+
+[gcode_macro NOZZLE_WIPE_SMART]
+gcode = 
+	_TEST_RECORD AT=wipe
+
+[gcode_macro ANTI_OOZE_NOZZLE_DOCK]
+gcode = 
+	_TEST_RECORD AT=dock
+
+[gcode_macro LED_PRINTING]
+gcode = 
+	_TEST_RECORD AT=led_printing
+
+[gcode_macro CUT_FILAMENT]
+gcode = 
+	_TEST_RECORD AT=cut_filament
+
+[gcode_macro LED_SETUP_PROGRESS]
+gcode = 
+
+[gcode_macro LED_COMPLETE]
+gcode = 
+
+[gcode_macro M107]
+gcode = 
+
+[gcode_macro _TEST_RECORD]
+variable_seen = []
+variable_last_t = -1.0
+gcode = 
+	{% set mark = printer["gcode_macro _PRINT_START_MARK"] %}
+	{% set me = printer["gcode_macro _TEST_RECORD"] %}
+	{% if mark.phase_t|float < me.last_t|float %}
+	{ action_raise_error("phase_t went backwards: %s after %s"
+	% (mark.phase_t, me.last_t)) }
+	{% endif %}
+	{% set seen = me.seen + [params.AT ~ ":" ~ mark.phase] %}
+	SET_GCODE_VARIABLE MACRO=_TEST_RECORD VARIABLE=seen VALUE='{seen|tojson}'
+	SET_GCODE_VARIABLE MACRO=_TEST_RECORD VARIABLE=last_t VALUE={mark.phase_t}
+
+[gcode_macro _TEST_RESET]
+gcode = 
+	SET_GCODE_VARIABLE MACRO=_TEST_RECORD VARIABLE=seen VALUE="[]"
+
+[gcode_macro ASSERT_SEEN]
+gcode = 
+	{% set got = printer["gcode_macro _TEST_RECORD"].seen|join(" ") %}
+	{% set want = params.WANT|default("") %}
+	{% if got != want %}
+	{ action_raise_error("stubs saw '%s', expected '%s'" % (got, want)) }
+	{% endif %}
+
+[gcode_macro ASSERT_PHASE]
+gcode = 
+	{% set got = printer["gcode_macro _PRINT_START_MARK"].phase %}
+	{% set want = params.NAME|default("")|lower %}
+	{% if got is not string or got != want %}
+	{ action_raise_error("phase is %r, expected %r" % (got, want)) }
+	{% endif %}
+
+[gcode_macro ASSERT_SEQ]
+gcode = 
+	{% set got = printer["gcode_macro _PRINT_START_MARK"].seq %}
+	{% if got != params.SEQ|int %}
+	{ action_raise_error("seq is %s, expected %s" % (got, params.SEQ)) }
+	{% endif %}
+
+[gcode_macro ASSERT_HEATERS_OFF]
+gcode = 
+	{% if printer.extruder.target != 0 or printer.heater_bed.target != 0 %}
+	{ action_raise_error("heaters still on: extruder %s, bed %s"
+	% (printer.extruder.target,
+	printer.heater_bed.target)) }
+	{% endif %}
+
+[gcode_macro ASSERT_PHASE_T]
+gcode = 
+	{% set got = printer["gcode_macro _PRINT_START_MARK"].phase_t %}
+	{% set now = printer.toolhead.estimated_print_time %}
+	{% if got is not number or got < 0 or got > now + 0.001 %}
+	{ action_raise_error("phase_t is %r, the clock reads %s" % (got, now)) }
+	{% endif %}
+
+[gcode_macro ASSERT_MESH_PLAN]
+gcode = 
+	{% set plan = printer["gcode_macro _BED_MESH_PLAN"] %}
+	{% set ensure = printer["gcode_macro _BED_MESH_ENSURE"] %}
+	{% set ns = namespace(got=[]) %}
+	{% for p in plan.points %}
+	{% set ns.got = ns.got + ["%.2f,%.2f" % (p[0], p[1])] %}
+	{% endfor %}
+	{% set got = ns.got|join("/") %}
+	{% set want = params.POINTS|default("") %}
+	{% if got != want %}
+	{ action_raise_error("points are '%s', expected '%s'" % (got, want)) }
+	{% endif %}
+	{% if ensure.probed_count != params.PROBED_COUNT|int %}
+	{ action_raise_error("probed_count is %s, expected %s"
+	% (ensure.probed_count, params.PROBED_COUNT)) }
+	{% endif %}
+	{% if ensure.last_probed != params.LAST_PROBED|int %}
+	{ action_raise_error("last_probed is %s, expected %s"
+	% (ensure.last_probed, params.LAST_PROBED)) }
+	{% endif %}
+=======================
+Extruder max_extrude_ratio=0.266081
+Loaded MCU 'mcu' 135 commands (f493ef8b / gcc: (GCC) 5.4.0 binutils: (GNU Binutils) 2.26.20160125)
+MCU 'mcu' config: ADC_MAX=1023 BUS_PINS_spi=PB3,PB2,PB1 BUS_PINS_twi=PD0,PD1 CLOCK_FREQ=16000000 MCU=atmega2560 PWM_MAX=255 RECEIVE_WINDOW=192 RESERVE_PINS_serial=PE0,PE1 SERIAL_BAUD=250000 STATS_SUMSQ_BASE=256 STEPPER_OPTIMIZED_UNSTEP=40 STEPPER_STEP_BOTH_EDGE=1
+Sending MCU 'mcu' printer configuration...
+Configured MCU 'mcu' (500 moves)
+bed_mesh: generated points
+Index |  Tool Adjusted  |   Probe
+  0   | (10.0, 7.0)     | (10.0, 7.0)
+  1   | (70.0, 7.0)     | (70.0, 7.0)
+  2   | (130.0, 7.0)    | (130.0, 7.0)
+  3   | (190.0, 7.0)    | (190.0, 7.0)
+  4   | (190.0, 88.5)   | (190.0, 88.5)
+  5   | (130.0, 88.5)   | (130.0, 88.5)
+  6   | (70.0, 88.5)    | (70.0, 88.5)
+  7   | (10.0, 88.5)    | (10.0, 88.5)
+  8   | (10.0, 170.0)   | (10.0, 170.0)
+  9   | (70.0, 170.0)   | (70.0, 170.0)
+  10  | (130.0, 170.0)  | (130.0, 170.0)
+  11  | (190.0, 170.0)  | (190.0, 170.0)
+Running full garbage collection and freezing
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+min_x :  10.0
+max_x :  190.0
+min_y :  7.0
+max_y :  170.0
+x_count :  4
+y_count :  3
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  lagrange
+tension :  0.2
+bed_mesh: Mesh Min: (10.00,7.00) Mesh Max: (190.00,170.00)
+bed_mesh: Mesh grid size - X:10, Y:7
+Mesh X,Y: 10,7
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: lagrange
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: probing, first print since startup
+HOTEND: 150.0C under the bed probe, 218.0C after it
+Updated Mesh Configuration:
+x_count: 4
+y_count: 4
+mesh_x_pps: 2
+mesh_y_pps: 2
+algo: bicubic
+tension: 0.2
+load_cell_probe: tare=0 raw_range=[-199000,201000] trigger_mode=grams
+probe: at 50.000,20.000 bed will contact at z=0.000000
+probe: at 75.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,46.000 bed will contact at z=0.000000
+probe: at 110.000,46.000 bed will contact at z=0.000000
+probe: at 80.000,46.000 bed will contact at z=0.000000
+probe: at 50.000,46.000 bed will contact at z=0.000000
+probe: at 50.000,72.000 bed will contact at z=0.000000
+probe: at 80.000,72.000 bed will contact at z=0.000000
+probe: at 110.000,72.000 bed will contact at z=0.000000
+probe: at 140.000,72.000 bed will contact at z=0.000000
+probe: at 140.000,98.000 bed will contact at z=0.000000
+probe: at 110.000,98.000 bed will contact at z=0.000000
+probe: at 80.000,98.000 bed will contact at z=0.000000
+probe: at 50.000,98.000 bed will contact at z=0.000000
+bed_mesh: Replacing value at no-go index 2 (110.0000, 20.0000): estimated value = 0.000000, estimated w/ z_offset = 0.000000
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  98.0
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,98.00)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+Mesh Bed Leveling Complete
+save_config: set [bed_mesh default] version = 1
+save_config: set [bed_mesh default] points = 
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+save_config: set [bed_mesh default] x_count = 4
+save_config: set [bed_mesh default] y_count = 4
+save_config: set [bed_mesh default] mesh_x_pps = 2
+save_config: set [bed_mesh default] mesh_y_pps = 2
+save_config: set [bed_mesh default] algo = bicubic
+save_config: set [bed_mesh default] tension = 0.2
+save_config: set [bed_mesh default] min_x = 50.0
+save_config: set [bed_mesh default] max_x = 140.0
+save_config: set [bed_mesh default] min_y = 20.0
+save_config: set [bed_mesh default] max_y = 98.0
+Bed Mesh state has been saved to profile [default]
+for the current session.  The SAVE_CONFIG command will
+update the printer config file and restart the printer.
+BED MESH: stored 50.0,20.0 to 140.0,98.0 taken at bed 65.0C
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=1
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+Error evaluating 'gcode_macro ASSERT_SEEN:gcode': gcode.CommandError: stubs saw 'wipe:home resonance_unforced:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle', expected 'wipe:home resonance:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle'
+Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/extras/gcode_macro.py", line 70, in render
+    return str(self.template.render(context))
+               ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "/root/kan462-venv/lib/python3.14/site-packages/jinja2/environment.py", line 1295, in render
+    self.environment.handle_exception()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/root/kan462-venv/lib/python3.14/site-packages/jinja2/environment.py", line 942, in handle_exception
+    raise rewrite_traceback_stack(source=source)
+  File "<template>", line 5, in top-level template code
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/extras/gcode_macro.py", line 98, in _action_raise_error
+    raise self.printer.command_error(msg)
+gcode.CommandError: stubs saw 'wipe:home resonance_unforced:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle', expected 'wipe:home resonance:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle'
+Error evaluating 'gcode_macro ASSERT_SEEN:gcode': gcode.CommandError: stubs saw 'wipe:home resonance_unforced:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle', expected 'wipe:home resonance:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle'
+
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  98.0
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,98.00)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: reusing the stored mesh, 50.0,20.0 to 140.0,98.0 taken at bed 65.0C
+HOTEND: mesh reused, no probe to ramp under, going straight to the print temperature
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=0
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  98.0
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,98.00)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: probing, stored mesh 50.0,20.0 to 140.0,98.0 does not cover 50.0,20.0 to 140.0,100.0
+HOTEND: 150.0C under the bed probe, 218.0C after it
+Updated Mesh Configuration:
+x_count: 4
+y_count: 4
+mesh_x_pps: 2
+mesh_y_pps: 2
+algo: bicubic
+tension: 0.2
+load_cell_probe: tare=0 raw_range=[-199000,201000] trigger_mode=grams
+probe: at 50.000,20.000 bed will contact at z=0.000000
+probe: at 75.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,46.663 bed will contact at z=0.000000
+probe: at 110.000,46.663 bed will contact at z=0.000000
+probe: at 80.000,46.663 bed will contact at z=0.000000
+probe: at 50.000,46.663 bed will contact at z=0.000000
+probe: at 50.000,73.325 bed will contact at z=0.000000
+probe: at 80.000,73.325 bed will contact at z=0.000000
+probe: at 110.000,73.325 bed will contact at z=0.000000
+probe: at 140.000,73.325 bed will contact at z=0.000000
+probe: at 140.000,99.975 bed will contact at z=0.000000
+probe: at 110.000,99.975 bed will contact at z=0.000000
+probe: at 80.000,99.975 bed will contact at z=0.000000
+probe: at 50.000,99.975 bed will contact at z=0.000000
+bed_mesh: Replacing value at no-go index 2 (110.0000, 20.0000): estimated value = 0.000000, estimated w/ z_offset = 0.000000
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  99.97999999999999
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,99.98)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+Mesh Bed Leveling Complete
+save_config: set [bed_mesh default] version = 1
+save_config: set [bed_mesh default] points = 
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+save_config: set [bed_mesh default] x_count = 4
+save_config: set [bed_mesh default] y_count = 4
+save_config: set [bed_mesh default] mesh_x_pps = 2
+save_config: set [bed_mesh default] mesh_y_pps = 2
+save_config: set [bed_mesh default] algo = bicubic
+save_config: set [bed_mesh default] tension = 0.2
+save_config: set [bed_mesh default] min_x = 50.0
+save_config: set [bed_mesh default] max_x = 140.0
+save_config: set [bed_mesh default] min_y = 20.0
+save_config: set [bed_mesh default] max_y = 99.97999999999999
+Bed Mesh state has been saved to profile [default]
+for the current session.  The SAVE_CONFIG command will
+update the printer config file and restart the printer.
+BED MESH: stored 50.0,20.0 to 140.0,99.97999999999999 taken at bed 65.0C
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=1
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  99.97999999999999
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,99.98)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: probing, no usable mesh region from the slicer
+HOTEND: 150.0C under the bed probe, 218.0C after it
+load_cell_probe: tare=0 raw_range=[-199000,201000] trigger_mode=grams
+probe: at 10.000,7.000 bed will contact at z=0.000000
+probe: at 70.000,7.000 bed will contact at z=0.000000
+probe: at 130.000,7.000 bed will contact at z=0.000000
+probe: at 190.000,7.000 bed will contact at z=0.000000
+probe: at 190.000,88.500 bed will contact at z=0.000000
+probe: at 130.000,88.500 bed will contact at z=0.000000
+probe: at 70.000,88.500 bed will contact at z=0.000000
+probe: at 10.000,88.500 bed will contact at z=0.000000
+probe: at 10.000,170.000 bed will contact at z=0.000000
+probe: at 70.000,170.000 bed will contact at z=0.000000
+probe: at 130.000,170.000 bed will contact at z=0.000000
+probe: at 190.000,170.000 bed will contact at z=0.000000
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  3
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  lagrange
+tension :  0.2
+min_x :  10.0
+max_x :  190.0
+min_y :  7.0
+max_y :  170.0
+bed_mesh: Mesh Min: (10.00,7.00) Mesh Max: (190.00,170.00)
+bed_mesh: Mesh grid size - X:10, Y:7
+Mesh X,Y: 10,7
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: lagrange
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+Mesh Bed Leveling Complete
+save_config: set [bed_mesh default] version = 1
+save_config: set [bed_mesh default] points = 
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+save_config: set [bed_mesh default] x_count = 4
+save_config: set [bed_mesh default] y_count = 3
+save_config: set [bed_mesh default] mesh_x_pps = 2
+save_config: set [bed_mesh default] mesh_y_pps = 2
+save_config: set [bed_mesh default] algo = lagrange
+save_config: set [bed_mesh default] tension = 0.2
+save_config: set [bed_mesh default] min_x = 10.0
+save_config: set [bed_mesh default] max_x = 190.0
+save_config: set [bed_mesh default] min_y = 7.0
+save_config: set [bed_mesh default] max_y = 170.0
+Bed Mesh state has been saved to profile [default]
+for the current session.  The SAVE_CONFIG command will
+update the printer config file and restart the printer.
+BED MESH: stored 10.0,7.0 to 190.0,170.0 taken at bed 65.0C
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=1
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000
+PRINT_START_MARK seq=1 phase=home t=0.000
+action:cancel
+PRINT_START_MARK seq=0 phase=start t=0.000
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000
+Unfreezing garbage collection
+Starting Klippy...
+Error getting git version: b'fatal: not a git repository: (null)\n'
+Exception on read /mnt/c/Users/jack/kl-no-resonance/klippy/.version: Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/util.py", line 56, in _try_read_file
+    with open(filename, 'r') as f:
+         ~~~~^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/mnt/c/Users/jack/kl-no-resonance/klippy/.version'
+
+Exception on read /proc/device-tree/model: Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/util.py", line 56, in _try_read_file
+    with open(filename, 'r') as f:
+         ~~~~^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/proc/device-tree/model'
+
+Exception on read /sys/class/dmi/id/product_name: Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/util.py", line 56, in _try_read_file
+    with open(filename, 'r') as f:
+         ~~~~^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/sys/class/dmi/id/product_name'
+
+Args: ['./klippy/klippy.py', 'test/klippy/print_start_phase.cfg', '-i', '/tmp/klt-noreson/_test_.gcode', '-o', '_test_output', '-v', '-d', '/mnt/c/Users/jack/kl-dicts-master/atmega2560.dict', '-l', '_test_.log']
+Git version: '?'
+Branch: ?
+Remote: ?
+Tracked URL: ?
+CPU: 16 core AMD Ryzen 7 6800U with Radeon Graphics
+Device: ?
+Linux: Linux version 6.18.40.1-microsoft-standard-WSL2 (root@71c659030f6c) (gcc (GCC) 13.2.0, GNU ld (GNU Binutils) 2.41) #1 SMP PREEMPT_DYNAMIC Fri Jul 31 22:12:15 UTC 2026
+Python: '3.14.7 (main, Aug 15 2026, 07:18:27) [GCC 15.2.0]'
+Start printer at Mon Oct 12 14:29:37 2026 (1791811777.3 84.5)
+===== Config file =====
+[gcode_macro _PRINT_START_MARK]
+description = Emit one machine-readable PRINT_START timing mark (KAN-201)
+variable_seq = 0
+variable_phase = ''
+variable_phase_t = -1.0
+gcode = 
+	{% set phase = params.PHASE|default("")|string|lower %}
+	{% set me = printer["gcode_macro _PRINT_START_MARK"] %}
+	{% set seq = 0 if phase == "start" else me.seq|int(0) + 1 %}
+	{% set t = printer.toolhead.estimated_print_time|float %}
+	
+	{% set ns = namespace(extra="") %}
+	{% for k, v in params|dictsort %}
+	{% if k|upper != "PHASE" %}
+	{% set ns.extra = ns.extra ~ " " ~ k|lower ~ "=" ~ v %}
+	{% endif %}
+	{% endfor %}
+	
+	{% if phase == "resonance" %}
+	{% set fr = printer["gcode_macro FINETUNE_RESONANCE"] %}
+	{% set ns.extra = ns.extra ~ " swept=" ~ fr.last_swept|default(-1)|int(-1) %}
+	{% elif phase == "mesh" %}
+	{% set bm = printer["gcode_macro _BED_MESH_ENSURE"] %}
+	{% set ns.extra = ns.extra ~ " probed=" ~ bm.last_probed|default(-1)|int(-1) %}
+	{% elif phase == "save_config" %}
+	{% set sc = printer["gcode_macro _SAVE_CONFIG_IF_PENDING"] %}
+	{% set ns.extra = ns.extra ~ " wrote=" ~ sc.last_wrote|default(-1)|int(-1) %}
+	{% endif %}
+	
+	{action_respond_info("PRINT_START_MARK seq=" ~ seq ~ " phase=" ~ phase ~ " t=" ~ "%.3f"|format(t) ~ ns.extra)}
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=seq VALUE={seq}
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=phase VALUE='{phase|tojson}'
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=phase_t VALUE={"%.3f"|format(t)}
+
+[gcode_macro _PRINT_START_PHASE_CLEAR]
+description = Say that no PRINT_START is running, in _PRINT_START_MARK.phase
+gcode = 
+	SET_GCODE_VARIABLE MACRO=_PRINT_START_MARK VARIABLE=phase VALUE="''"
+
+[gcode_macro _ON_PRINT_ERROR]
+description = What [virtual_sdcard] on_error_gcode runs when a line of a print file raises
+gcode = 
+	_PRINT_START_PHASE_CLEAR
+	{% if 'heaters' in printer %}
+	TURN_OFF_HEATERS
+	{% endif %}
+
+[gcode_macro PRINT_START]
+description = print startup sequence
+gcode = 
+	{% set BED_TEMP = params.BED|default(65)|float %}
+	{% set READY_TEMP = BED_TEMP - 10 %}
+	
+	
+	
+	
+	
+	{% set PREHEAT_EXTRUDER_TEMP = 135 %}
+	{% set EXTRUDER_TEMP = params.EXTRUDER|default(190)|float %}
+	{% set MATERIAL = params.MATERIAL | upper %}
+	
+	
+	
+	
+	SAVE_GCODE_STATE NAME=STATE_PRINT_START
+	
+	
+	
+	_PRINT_START_MARK PHASE=start BED={BED_TEMP} EXTRUDER={EXTRUDER_TEMP} MATERIAL={MATERIAL}
+	
+	BED_MESH_PROFILE LOAD=default
+	
+	SET_PRINT_STATS_INFO TOTAL_LAYER=100 CURRENT_LAYER=0
+	M73 P0
+	LED_SETUP_PROGRESS
+	
+	M107
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	M140 S{BED_TEMP}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	{% set _nws = printer.configfile.settings.nozzle_wipe_smart
+	if 'configfile' in printer
+	and 'nozzle_wipe_smart' in printer.configfile.settings
+	else {} %}
+	{% set _wt = _nws.wipe_temp|default(0)|float %}
+	{% if _wt > 0 %}
+	M104 S{_wt}
+	{% endif %}
+	
+	G28 PARK=0
+	_PRINT_START_MARK PHASE=home
+	
+	M73 P20
+	
+	NOZZLE_WIPE_SMART
+	_PRINT_START_MARK PHASE=wipe
+	
+	M73 P40
+	
+	
+	
+	
+	
+	
+	
+	G28 Z PARK=0 X_OFFSET=-5
+	_PRINT_START_MARK PHASE=home_z
+	
+	M104 S{PREHEAT_EXTRUDER_TEMP}
+	
+	
+	
+	FINETUNE_RESONANCE
+	_PRINT_START_MARK PHASE=resonance
+	
+	M73 P50
+	
+	IF_BED_TEMP_ANTI_OOZE_NOZZLE_DOCK TEMP={READY_TEMP}
+	_PRINT_START_MARK PHASE=dock_pre_mesh
+	
+	TEMPERATURE_WAIT SENSOR="heater_bed" MINIMUM={READY_TEMP}
+	_PRINT_START_MARK PHASE=bed_wait
+	
+	M73 P60
+	
+	G91
+	G0 Z10 F200
+	G90
+	G0 Y60 F7800
+	
+	
+	{% if params.MESH_MIN is defined and params.MESH_MAX is defined %}
+	
+	
+	{% set _min_in = params.MESH_MIN.split(',') %}
+	{% set _max_in = params.MESH_MAX.split(',') %}
+	{% set in_min_x = _min_in[0]|float %}
+	{% set in_min_y = _min_in[1]|float %}
+	{% set in_max_x = _max_in[0]|float %}
+	{% set in_max_y = _max_in[1]|float %}
+	
+	
+	
+	{% set cfg_min_raw = printer.configfile.settings['bed_mesh']['mesh_min'] %}
+	{% set cfg_max_raw = printer.configfile.settings['bed_mesh']['mesh_max'] %}
+	
+	{% if cfg_min_raw is string %}
+	{% set _cfg_min = cfg_min_raw.split(',') %}
+	{% set cfg_min_x = _cfg_min[0]|float %}
+	{% set cfg_min_y = _cfg_min[1]|float %}
+	{% else %}
+	{% set cfg_min_x = cfg_min_raw[0]|float %}
+	{% set cfg_min_y = cfg_min_raw[1]|float %}
+	{% endif %}
+	
+	{% if cfg_max_raw is string %}
+	{% set _cfg_max = cfg_max_raw.split(',') %}
+	{% set cfg_max_x = _cfg_max[0]|float %}
+	{% set cfg_max_y = _cfg_max[1]|float %}
+	{% else %}
+	{% set cfg_max_x = cfg_max_raw[0]|float %}
+	{% set cfg_max_y = cfg_max_raw[1]|float %}
+	{% endif %}
+	
+	
+	{% set mesh_min_x = [ [in_min_x, cfg_min_x] | max, cfg_max_x ] | min %}
+	{% set mesh_min_y = [ [in_min_y, cfg_min_y] | max, cfg_max_y ] | min %}
+	{% set mesh_max_x = [ [in_max_x, cfg_min_x] | max, cfg_max_x ] | min %}
+	{% set mesh_max_y = [ [in_max_y, cfg_min_y] | max, cfg_max_y ] | min %}
+	
+	
+	{% if mesh_max_x < mesh_min_x %}
+	{% set _t = mesh_min_x %}{% set mesh_min_x = mesh_max_x %}{% set mesh_max_x = _t %}
+	{% endif %}
+	{% if mesh_max_y < mesh_min_y %}
+	{% set _t = mesh_min_y %}{% set mesh_min_y = mesh_max_y %}{% set mesh_max_y = _t %}
+	{% endif %}
+	
+	
+	{% set width_x = mesh_max_x - mesh_min_x %}
+	{% set depth_y = mesh_max_y - mesh_min_y %}
+	{% set step = 37.9 %}
+	{% set eps = 0.0001 %}
+	
+	
+	{% set pc_x = (((width_x + step - eps) / step) | int) + 1 %}
+	{% set pc_y = (((depth_y + step - eps) / step) | int) + 1 %}
+	
+	
+	{% if pc_x < 3 %}
+	{% set pc_x = 3 %}
+	{% endif %}
+	{% if pc_y < 3 %}
+	{% set pc_y = 3 %}
+	{% endif %}
+	
+	{% if pc_x > 6 %}
+	{% set pc_x = 6 %}
+	{% endif %}
+	{% if pc_y > 5 %}
+	{% set pc_y = 5 %}
+	{% endif %}
+	
+	
+	{% set algo = params.ALGORITHM|default("bicubic") %}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	_BED_MESH_PLAN BED={BED_TEMP} MESH_MIN={mesh_min_x},{mesh_min_y} MESH_MAX={mesh_max_x},{mesh_max_y} PROBE_COUNT={pc_x},{pc_y}
+	_HOTEND_RAMP_UNDER_MESH MATERIAL={MATERIAL} TARGET={EXTRUDER_TEMP + 3} FLOOR={PREHEAT_EXTRUDER_TEMP}
+	
+	
+	_BED_MESH_ENSURE BED={BED_TEMP} MESH_MIN={mesh_min_x},{mesh_min_y} MESH_MAX={mesh_max_x},{mesh_max_y} PROBE_COUNT={pc_x},{pc_y} ALGORITHM={algo}
+	{% else %}
+	
+	
+	
+	_BED_MESH_PLAN BED={BED_TEMP}
+	_HOTEND_RAMP_UNDER_MESH MATERIAL={MATERIAL} TARGET={EXTRUDER_TEMP + 3} FLOOR={PREHEAT_EXTRUDER_TEMP}
+	_BED_MESH_ENSURE BED={BED_TEMP}
+	{% endif %}
+	
+	
+	
+	
+	
+	
+	
+	
+	_PRINT_START_MARK PHASE=mesh
+	_SAVE_CONFIG_IF_PENDING
+	_PRINT_START_MARK PHASE=save_config
+	
+	M73 P80
+	
+	ANTI_OOZE_NOZZLE_DOCK
+	_PRINT_START_MARK PHASE=dock
+	
+	
+	
+	
+	
+	
+	M104 S{EXTRUDER_TEMP + 3}
+	TEMPERATURE_WAIT SENSOR="extruder" MINIMUM={180}
+	_PRINT_START_MARK PHASE=hotend_wait_180
+	G1 E-1.0 F300
+	
+	TEMPERATURE_WAIT SENSOR="extruder" MINIMUM={EXTRUDER_TEMP-0.5}
+	_PRINT_START_MARK PHASE=hotend_wait_target
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	M104 S{EXTRUDER_TEMP}
+	M190 S{BED_TEMP}
+	_PRINT_START_MARK PHASE=bed_settle
+	
+	
+	G91
+	G0 Z10 F200
+	
+	G90
+	G0 X130.0 Y2.0 F7800
+	
+	M73 P100
+	
+	RESTORE_GCODE_STATE NAME=STATE_PRINT_START
+	
+	{% set zoff = printer.configfile.settings.load_cell_probe.z_offset|float %}
+	SET_GCODE_OFFSET Z={zoff}
+	
+	
+	G1 E1.0 F300
+	
+	LED_PRINTING
+	
+	
+	
+	
+	
+	_PRINT_START_MARK PHASE=handover
+	
+	_PRINT_START_PHASE_CLEAR
+	
+	M73 P0
+
+[gcode_macro _HOTEND_RAMP_UNDER_MESH]
+description = Take the hotend part of the way to the print temperature while the bed is being probed, so that part of the ramp is not paid for with the user watching
+variable_ramp_table = 
+	{
+	"PLA"       : 150,
+	"PLA-CF"    : 150,
+	"PETG"      : 170,
+	"PETG-CF"   : 170,
+	"ABS"       : 190,
+	"ABS-CF"    : 190,
+	"ASA"       : 190,
+	"ASA-CF"    : 190,
+	"PC+ABS"    : 195,
+	"PC+ABS-CF" : 195,
+	"PC"        : 210,
+	"PC+CF"     : 210,
+	"PA"        : 200,
+	"PA6"       : 200,
+	"PA6-CF"    : 200,
+	"TPU"       : 150,
+	"TPU-90A"   : 150,
+	"TPU-95A"   : 150,
+	}
+variable_unknown_material_c = 0
+gcode = 
+	
+	{% set me = printer["gcode_macro _HOTEND_RAMP_UNDER_MESH"] %}
+	{% set table = me.ramp_table if me.ramp_table is mapping else {} %}
+	{% set material = params.MATERIAL|default("")|string|upper %}
+	
+	
+	
+	{% set target = params.TARGET|default('')|float(-1) %}
+	{% set floor = params.FLOOR|default('')|float(-1) %}
+	
+	
+	
+	
+	{% set plan = printer["gcode_macro _BED_MESH_PLAN"] if "gcode_macro _BED_MESH_PLAN" in printer else {} %}
+	{% set will_probe = plan.will_probe|default(1)|int(1) %}
+	
+	{% set want = table[material]|default('')|float(-1) if material in table
+	else me.unknown_material_c|default('')|float(-1) %}
+	
+	
+	{% set ramp = [want, target]|min %}
+	
+	{% if will_probe != 1 %}
+	{action_respond_info("HOTEND: mesh reused, no probe to ramp under, going straight to the print temperature")}
+	{% elif target <= 0 %}
+	{action_respond_info("HOTEND: no print temperature given, holding the preheat")}
+	{% elif want <= 0 %}
+	{action_respond_info("HOTEND: no ooze limit known for material '" ~ material ~ "', holding the preheat")}
+	{% elif ramp <= floor %}
+	{action_respond_info("HOTEND: preheat is already at or above the " ~ ramp ~ "C limit for this print, holding it")}
+	{% else %}
+	M104 S{ramp}
+	{action_respond_info("HOTEND: " ~ ramp ~ "C under the bed probe, " ~ target ~ "C after it")}
+	{% endif %}
+
+[gcode_macro IF_BED_TEMP_ANTI_OOZE_NOZZLE_DOCK]
+description = Dock nozzle only if current bed temp is below TEMP (anti-ooze)
+gcode = 
+	{% set threshold = params.TEMP|float %}
+	{% set bed_now = printer.heater_bed.temperature|float %}
+	
+	{% if bed_now < threshold %}
+	ANTI_OOZE_NOZZLE_DOCK
+	{% endif %}
+
+[gcode_macro CANCEL_PRINT]
+description = Cancel the actual running print
+rename_existing = CANCEL_PRINT_BASE
+gcode = 
+	
+	_PRINT_START_PHASE_CLEAR
+	CANCEL_PRINT_BASE
+	
+	CLEAR_PAUSE
+	PRINT_END
+
+[gcode_macro PAUSE]
+description = Pause the actual running print
+rename_existing = PAUSE_BASE
+variable_extrude = 1.0
+variable_saved_hotend_target = 0.0
+gcode = 
+	LED_INFO
+	
+	
+	
+	
+	
+	
+	{% set tgt = printer.extruder.target|float %}
+	{% if not printer.pause_resume.is_paused %}
+	SET_GCODE_VARIABLE MACRO=PAUSE VARIABLE=saved_hotend_target VALUE={tgt}
+	{% endif %}
+	
+	
+	{% set E = printer["gcode_macro PAUSE"].extrude|float %}
+	
+	
+	{% set x_park = printer.toolhead.axis_maximum.x|float - 5.0 %}
+	{% set y_park = printer.toolhead.axis_maximum.y|float - 5.0 %}
+	
+	{% set max_z = printer.toolhead.axis_maximum.z|float %}
+	{% set act_z = printer.toolhead.position.z|float %}
+	{% if act_z < (max_z - 2.0) %}
+	{% set z_safe = 2.0 %}
+	{% else %}
+	{% set z_safe = max_z - act_z %}
+	{% endif %}
+	
+	PAUSE_BASE
+	G91
+	{% if printer.extruder.can_extrude|lower == 'true' %}
+	G1 E-{E} F2100
+	{% else %}
+	{action_respond_info("Extruder not hot enough")}
+	{% endif %}
+	{% if "xyz" in printer.toolhead.homed_axes %}
+	G1 Z{z_safe} F900
+	G90
+	G1 X{x_park} Y{y_park} F6000
+	{% else %}
+	{action_respond_info("Printer not homed")}
+	{% endif %}
+
+[gcode_macro RESUME]
+description = Resume the actual running print
+rename_existing = RESUME_BASE
+gcode = 
+	LED_PRINTING
+	
+	{% if 'VELOCITY' in params|upper %}
+	{% set get_params = ('VELOCITY=' + params.VELOCITY)  %}
+	{%else %}
+	{% set get_params = "" %}
+	{% endif %}
+	
+	_RESUME_RESTORE_HOTEND
+	_RESUME_UNRETRACT
+	RESUME_BASE {get_params}
+
+[gcode_macro _RESUME_RESTORE_HOTEND]
+description = Put back the hot-end target PAUSE recorded, and wait for it
+gcode = 
+	{% set saved = printer["gcode_macro PAUSE"].saved_hotend_target|float %}
+	{% set now = printer.extruder.target|float %}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	{% if printer.pause_resume.is_paused and saved > 0 and now < saved %}
+	{action_respond_info("RESUME: reheating hot end to " ~ saved ~ "C")}
+	M104 S{saved}
+	
+	
+	
+	TEMPERATURE_WAIT SENSOR="extruder" MINIMUM={saved - 1}
+	{% endif %}
+
+[gcode_macro _RESUME_UNRETRACT]
+description = The guarded un-retract RESUME has always done
+gcode = 
+	{% set E = printer["gcode_macro PAUSE"].extrude|float %}
+	{% if printer.extruder.can_extrude|lower == 'true' %}
+	G91
+	G1 E{E} F2100
+	{% else %}
+	{action_respond_info("Extruder not hot enough")}
+	{% endif %}
+
+[gcode_macro PRINT_END]
+description = print finish sequence
+gcode = 
+	{% set th = printer.toolhead %}
+	{% set x_safe = th.position.x + 20 * (1 if th.axis_maximum.x - th.position.x > 20 else -1) %}
+	{% set y_safe = th.position.y + 20 * (1 if th.axis_maximum.y - th.position.y > 20 else -1) %}
+	{% set z_safe = [th.position.z + 6, th.axis_maximum.z]|min %}
+	{% set y_final = th.axis_maximum.y - 1 %}
+	{% set z_final = [th.position.z + 50, th.axis_maximum.z]|min %}
+	
+	
+	
+	_PRINT_START_PHASE_CLEAR
+	SAVE_GCODE_STATE NAME=STATE_PRINT_END
+	M400
+	LED_COMPLETE
+	
+	
+	
+	
+	
+	
+	
+	
+	{% if printer.extruder.can_extrude|lower == 'true' %}
+	G92 E0
+	G1 E-5.0 F3600
+	{% else %}
+	{action_respond_info("PRINT_END: extruder below min_extrude_temp, skipping retract")}
+	{% endif %}
+	TURN_OFF_HEATERS
+	M107
+	G90
+	G0 Z{z_safe} F600
+	
+	M400
+	
+	G90
+	G0 X195 Y10 F7800
+	G0 Z{z_final} F600
+	CUT_FILAMENT
+	
+	M84
+	RESTORE_GCODE_STATE NAME=STATE_PRINT_END
+
+[gcode_macro SPEED_SLOW_PRE_PURGE_FOR_TPU]
+description = If MATERIAL is TPU, slow overall speed to 10% (M220 S10) for purge
+gcode = 
+	{% set mat = params.MATERIAL|default("")|string|upper %}
+	{% if "TPU" in mat %}
+	M220 S30
+	{% endif %}
+
+[gcode_macro SPEED_NORMAL__POST_PURGE_FOR_TPU]
+description = If MATERIAL is TPU, restore overall speed to 100% (M220 S100) after purge
+gcode = 
+	{% set mat = params.MATERIAL|default("")|string|upper %}
+	{% if "TPU" in mat %}
+	M220 S100
+	{% endif %}
+
+[gcode_macro CALIBRATE_HEATING_HOTEND]
+description = "Calibrate the tuning of the hotend for more accurate temperature control"
+gcode = 
+	
+	
+	
+	
+	PID_CALIBRATE HEATER=extruder TARGET=220
+
+[gcode_macro CALIBRATE_HEATING_BED]
+description = "Calibrate the tuning of the bed for more accurate temperature control"
+gcode = 
+	
+	
+	
+	
+	
+	MPC_CALIBRATE HEATER=heater_bed USE_DELTA=1 TARGET=90 FAN_BREAKPOINTS=6
+
+[gcode_macro PROBE_CALIBRATE]
+rename_existing = PROBE_CALIBRATE_
+gcode = 
+	CALIBRATE_PROBE
+
+[gcode_macro CALIBRATE_PROBE]
+description = "Calibrate the Probes Z Offset"
+gcode = 
+	RESPOND TYPE=command MSG="action:prompt_begin Probe Calibrate"
+	
+	RESPOND TYPE=command MSG="action:prompt_text Please fetch a piece of paper to perform Probe Z Offset Calibration"
+	
+	
+	RESPOND TYPE=command MSG="action:prompt_footer_button I Have Paper, Continue|_DO_CALIBRATE_PROBE|primary"
+	RESPOND TYPE=command MSG="action:prompt_footer_button Help|_HELP_CALIBRATE_PROBE|info"
+	RESPOND TYPE=command MSG="action:prompt_footer_button Cancel|_CLOSE_CALIBRATE_PROBE|error"
+	
+	RESPOND TYPE=command MSG="action:prompt_show"
+	
+	G28 O
+	G90
+	G1 X100 Y100
+
+[gcode_macro _CLOSE_CALIBRATE_PROBE]
+gcode = 
+	RESPOND TYPE=command MSG="action:prompt_end"
+
+[gcode_macro _HELP_CALIBRATE_PROBE]
+gcode = 
+	RESPOND TYPE=command MSG="action:prompt_begin How to Calibrate the Probe"
+	
+	RESPOND TYPE=command MSG="action:prompt_text 1) Ensure the nozzle is clear of any debris"
+	
+	RESPOND TYPE=command MSG="action:prompt_text 2) Place the paper between the nozzle and the bed"
+	RESPOND TYPE=command MSG="action:prompt_text 3) Lower the nozzle using the on screen buttons until it just catches the bed between the bed and nozzle"
+	
+	RESPOND TYPE=command MSG="action:prompt_footer_button I Have Paper, Continue|_DO_CALIBRATE_PROBE|primary"
+	RESPOND TYPE=command MSG="action:prompt_footer_button Cancel|_CLOSE_CALIBRATE_PROBE|error"
+	
+	RESPOND TYPE=command MSG="action:prompt_show"
+
+[gcode_macro _DO_CALIBRATE_PROBE]
+gcode = 
+	_CLOSE_CALIBRATE_PROBE
+	PROBE_CALIBRATE_
+
+[gcode_macro FINETUNE_RESONANCE]
+description = Sweep ±10 Hz around the saved input shaper freqs, only when the stored calibration is no longer trusted
+variable_recalibrate_every_prints = 25
+variable_sweep_span_hz = 10
+variable_swept_this_session = 0
+variable_last_swept = -1
+gcode = 
+	{% if params.FORCE|default(0)|int == 1 %}
+	_TEST_RECORD AT=resonance
+	{% else %}
+	_TEST_RECORD AT=resonance_unforced
+	{% endif %}
+	SET_GCODE_VARIABLE MACRO=FINETUNE_RESONANCE VARIABLE=last_swept VALUE=0
+
+[gcode_macro RESET_RESONANCE_CALIBRATION]
+description = "Discard the stored resonance calibration so the next print re-runs the sweep"
+gcode = 
+	SAVE_VARIABLE VARIABLE=resonance_valid VALUE=0
+	SAVE_VARIABLE VARIABLE=resonance_prints VALUE=0
+	SET_GCODE_VARIABLE MACRO=FINETUNE_RESONANCE VARIABLE=swept_this_session VALUE=0
+	{action_respond_info("Resonance calibration discarded, the next print will re-run the sweep")}
+
+[gcode_macro _BED_MESH_INVALIDATE]
+description = Mark the stored bed mesh record untrusted, without a user message
+gcode = 
+	SAVE_VARIABLE VARIABLE=mesh_valid VALUE=0
+
+[gcode_macro RESET_MESH_CALIBRATION]
+description = "Discard the stored bed mesh record so the next print re-probes the bed"
+gcode = 
+	_BED_MESH_INVALIDATE
+	{action_respond_info("Bed mesh record discarded, the next print will probe the bed")}
+
+[gcode_macro RESET_CALIBRATION]
+description = "Discard every stored calibration record so the next print re-derives them"
+gcode = 
+	RESET_RESONANCE_CALIBRATION
+	RESET_MESH_CALIBRATION
+
+[gcode_macro _BED_MESH_RECORD]
+description = Record the region and bed temperature of the mesh that is loaded right now
+gcode = 
+	
+	
+	
+	
+	{% set bm = printer.bed_mesh if 'bed_mesh' in printer else {} %}
+	{% set loaded = bm.profile_name|default("")|string %}
+	
+	
+	
+	{% set _min = bm.mesh_min|default([0, 0]) %}
+	{% set _max = bm.mesh_max|default([0, 0]) %}
+	{% set min_x = _min[0]|default('')|float(0) %}
+	{% set min_y = _min[1]|default('')|float(0) %}
+	{% set max_x = _max[0]|default('')|float(0) %}
+	{% set max_y = _max[1]|default('')|float(0) %}
+	
+	
+	
+	{% set bed = params.BED|default('')|float(-999) %}
+	
+	{% if loaded != "" and max_x > min_x and max_y > min_y and bed > -998 %}
+	SAVE_VARIABLE VARIABLE=mesh_min_x VALUE={min_x}
+	SAVE_VARIABLE VARIABLE=mesh_min_y VALUE={min_y}
+	SAVE_VARIABLE VARIABLE=mesh_max_x VALUE={max_x}
+	SAVE_VARIABLE VARIABLE=mesh_max_y VALUE={max_y}
+	SAVE_VARIABLE VARIABLE=mesh_bed_temp VALUE={bed}
+	
+	
+	SAVE_VARIABLE VARIABLE=mesh_valid VALUE=1
+	{action_respond_info("BED MESH: stored " ~ min_x ~ "," ~ min_y ~ " to " ~ max_x ~ "," ~ max_y ~ " taken at bed " ~ bed ~ "C")}
+	{% else %}
+	_BED_MESH_INVALIDATE
+	{action_respond_info("BED MESH: nothing usable to record, the next print will probe the bed")}
+	{% endif %}
+
+[gcode_macro _BED_MESH_PLAN]
+description = Decide whether the bed is about to be probed, and publish that decision before anything acts on it
+variable_mesh_temp_band_c = 5
+variable_mesh_edge_slack_mm = 0.05
+variable_revalidate_after_boot = 1
+variable_checked_this_session = 0
+variable_will_probe = 1
+variable_bounds_ok = 0
+variable_points = []
+gcode = 
+	
+	{% set me = printer["gcode_macro _BED_MESH_PLAN"] %}
+	{% set band = me.mesh_temp_band_c|float %}
+	{% set slack = me.mesh_edge_slack_mm|float(0) %}
+	
+	
+	
+	{% set eps = 0.0001 %}
+	{% set boot_gate = 1 if me.revalidate_after_boot|int(0) == 1
+	and me.checked_this_session|int(0) == 0 else 0 %}
+	{% set force = params.FORCE|default(0)|int(0) %}
+	{% set bed = params.BED|default('')|float(-999) %}
+	
+	
+	
+	
+	{% set _rmin = (params.MESH_MIN|default("")|string).split(',') %}
+	{% set _rmax = (params.MESH_MAX|default("")|string).split(',') %}
+	{% set r_min_x = _rmin[0]|default('')|float(-999999) %}
+	{% set r_min_y = _rmin[1]|default('')|float(-999999) %}
+	{% set r_max_x = _rmax[0]|default('')|float(999999) %}
+	{% set r_max_y = _rmax[1]|default('')|float(999999) %}
+	{% set req_ok = 1 if r_min_x > -999998 and r_min_y > -999998
+	and r_max_x < 999998 and r_max_y < 999998
+	and r_max_x >= r_min_x and r_max_y >= r_min_y else 0 %}
+	
+	
+	
+	{% set saved = printer.save_variables.variables if 'save_variables' in printer else {} %}
+	{% set valid = saved.mesh_valid|default(0)|int(0) %}
+	{% set s_min_x = saved.mesh_min_x|default('')|float(999999) %}
+	{% set s_min_y = saved.mesh_min_y|default('')|float(999999) %}
+	{% set s_max_x = saved.mesh_max_x|default('')|float(-999999) %}
+	{% set s_max_y = saved.mesh_max_y|default('')|float(-999999) %}
+	{% set s_temp = saved.mesh_bed_temp|default('')|float(-999) %}
+	{% set covers_stored = 1 if s_min_x <= r_min_x + eps and s_min_y <= r_min_y + eps
+	and s_max_x >= r_max_x - slack - eps
+	and s_max_y >= r_max_y - slack - eps else 0 %}
+	{% set temp_ok = 1 if bed > -998 and s_temp > -998
+	and (bed - s_temp)|abs <= band else 0 %}
+	
+	
+	
+	
+	
+	
+	{% set bm = printer.bed_mesh if 'bed_mesh' in printer else {} %}
+	{% set loaded = bm.profile_name|default("")|string %}
+	{% set _lmin = bm.mesh_min|default([999999, 999999]) %}
+	{% set _lmax = bm.mesh_max|default([-999999, -999999]) %}
+	{% set l_min_x = _lmin[0]|default('')|float(999999) %}
+	{% set l_min_y = _lmin[1]|default('')|float(999999) %}
+	{% set l_max_x = _lmax[0]|default('')|float(-999999) %}
+	{% set l_max_y = _lmax[1]|default('')|float(-999999) %}
+	{% set covers_loaded = 1 if l_min_x <= r_min_x + eps and l_min_y <= r_min_y + eps
+	and l_max_x >= r_max_x - slack - eps
+	and l_max_y >= r_max_y - slack - eps else 0 %}
+	
+	{% if force == 1 %}
+	{% set reason = "requested" %}
+	{% elif req_ok == 0 %}
+	{% set reason = "no usable mesh region from the slicer" %}
+	{% elif bed <= -998 %}
+	{% set reason = "no bed temperature given" %}
+	{% elif valid != 1 %}
+	{% set reason = "no trusted stored mesh" %}
+	{% elif boot_gate == 1 %}
+	{% set reason = "first print since startup" %}
+	{% elif s_min_x > 999998 or s_min_y > 999998 or s_max_x < -999998 or s_max_y < -999998 %}
+	{% set reason = "the stored mesh region is missing or unreadable" %}
+	{% elif s_temp <= -998 %}
+	{% set reason = "the stored mesh has no readable bed temperature" %}
+	{% elif covers_stored == 0 %}
+	{% set reason = "stored mesh " ~ s_min_x ~ "," ~ s_min_y ~ " to " ~ s_max_x ~ "," ~ s_max_y ~ " does not cover " ~ r_min_x ~ "," ~ r_min_y ~ " to " ~ r_max_x ~ "," ~ r_max_y %}
+	{% elif temp_ok == 0 %}
+	{% set reason = "bed " ~ bed ~ "C is more than " ~ band ~ "C from the " ~ s_temp ~ "C the stored mesh was taken at" %}
+	{% elif loaded == "" %}
+	{% set reason = "no mesh profile is loaded" %}
+	{% elif covers_loaded == 0 %}
+	{% set reason = "the loaded mesh does not cover the requested region" %}
+	{% else %}
+	{% set reason = "" %}
+	{% endif %}
+	
+	{% if reason != "" %}
+	{action_respond_info("BED MESH: probing, " ~ reason)}
+	{% else %}
+	{action_respond_info("BED MESH: reusing the stored mesh, " ~ s_min_x ~ "," ~ s_min_y ~ " to " ~ s_max_x ~ "," ~ s_max_y ~ " taken at bed " ~ s_temp ~ "C")}
+	{% endif %}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=will_probe VALUE={1 if reason != "" else 0}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=bounds_ok VALUE={req_ok}
+	
+	
+	
+	
+	{% set cfg = printer.configfile.settings.bed_mesh
+	if 'configfile' in printer
+	and 'bed_mesh' in printer.configfile.settings else {} %}
+	{% set pc = params.PROBE_COUNT|default("")|string %}
+	{% if req_ok == 1 and pc != "" %}
+	{% set p_min = [r_min_x, r_min_y] %}
+	{% set p_max = [r_max_x, r_max_y] %}
+	{% set p_cnt = pc.split(',') %}
+	{% else %}
+	
+	
+	{% set _c = cfg.mesh_min|default([0, 0]) %}
+	{% set p_min = _c.split(',') if _c is string else _c %}
+	{% set _c = cfg.mesh_max|default([0, 0]) %}
+	{% set p_max = _c.split(',') if _c is string else _c %}
+	{% set _c = cfg.probe_count|default([0, 0]) %}
+	{% set p_cnt = _c.split(',') if _c is string
+	else ([_c] if _c is number else _c) %}
+	{% endif %}
+	{% set min_x = p_min[0]|float(0) %}
+	{% set min_y = p_min[1]|float(0) %}
+	{% set max_x = p_max[0]|float(0) %}
+	{% set max_y = p_max[1]|float(0) %}
+	{% set x_cnt = p_cnt[0]|int(0) %}
+	{% set y_cnt = (p_cnt[1] if p_cnt|length > 1 else p_cnt[0])|int(0) %}
+	
+	
+	{% set x_dist = ((max_x - min_x) / [x_cnt - 1, 1]|max)|round(2, 'floor') %}
+	{% set y_dist = ((max_y - min_y) / [y_cnt - 1, 1]|max)|round(2, 'floor') %}
+	{% set top_x = min_x + x_dist * (x_cnt - 1) %}
+	
+	{% set ng = namespace(regions=[]) %}
+	{% for i in range(1, 100) %}
+	{% set _a = cfg['no_go_region_%d_min' % i] %}
+	{% set _b = cfg['no_go_region_%d_max' % i] %}
+	{% if _a is defined and _b is defined and _a and _b %}
+	{% set ax = _a[0]|float %}
+	{% set ay = _a[1]|float %}
+	{% set bx = _b[0]|float %}
+	{% set by = _b[1]|float %}
+	{% set ng.regions = ng.regions
+	+ [[[ax, bx]|min, [ay, by]|min, [ax, bx]|max, [ay, by]|max]] %}
+	{% endif %}
+	{% endfor %}
+	{% set tol = cfg.no_go_boundary_tolerance|default(0)|float(0) %}
+	{% set e = 0.000001 %}
+	
+	{% set ns = namespace(points=[], y=min_y) %}
+	{% if reason != "" and x_cnt >= 3 and y_cnt >= 3
+	and x_dist >= 1 and y_dist >= 1 %}
+	{% for i in range(y_cnt) %}
+	{% for j in range(x_cnt) %}
+	{% set px = min_x + j * x_dist if i % 2 == 0
+	else top_x - j * x_dist %}
+	{% set pt = namespace(x=px, y=ns.y, keep=1, hit=0, done=0) %}
+	{% for r in ng.regions %}
+	{% if pt.hit == 0 and r[0] - e <= px <= r[2] + e
+	and r[1] - e <= ns.y <= r[3] + e %}
+	{% set pt.hit = 1 %}
+	{% set pt.keep = 0 %}
+	
+	{% set cands = [[px - r[0], r[0], ns.y],
+	[r[2] - px, r[2], ns.y],
+	[ns.y - r[1], px, r[1]],
+	[r[3] - ns.y, px, r[3]]]|sort(attribute='0') %}
+	{% for c in cands if tol > 0 %}
+	{% if pt.done == 0 and c[0] > tol + e %}
+	{% set pt.done = 1 %}
+	{% elif pt.done == 0
+	and min_x - e <= c[1] <= top_x + e
+	and min_y - e <= c[2] <= max_y + e %}
+	{% set pt.x = c[1] %}
+	{% set pt.y = c[2] %}
+	{% set pt.keep = 1 %}
+	{% set pt.done = 1 %}
+	{% endif %}
+	{% endfor %}
+	{% endif %}
+	{% endfor %}
+	{% if pt.keep == 1 %}
+	{% set ns.points = ns.points
+	+ [[pt.x|round(2), pt.y|round(2)]] %}
+	{% endif %}
+	{% endfor %}
+	{% set ns.y = ns.y + y_dist %}
+	{% endfor %}
+	{% endif %}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=points VALUE='{ns.points|tojson}'
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=probed_count VALUE=0
+
+[gcode_macro _BED_MESH_ENSURE]
+description = Carry out the plan _BED_MESH_PLAN published, probing the requested region or leaving the loaded mesh alone
+variable_last_probed = -1
+variable_probed_count = 0
+gcode = 
+	
+	
+	
+	
+	
+	{% set plan = printer["gcode_macro _BED_MESH_PLAN"] if "gcode_macro _BED_MESH_PLAN" in printer else {} %}
+	{% set will_probe = plan.will_probe|default(1)|int(1) %}
+	{% set bounds_ok = plan.bounds_ok|default(0)|int(0) %}
+	{% set pc = params.PROBE_COUNT|default("")|string %}
+	{% set algo = params.ALGORITHM|default("bicubic", true)|string %}
+	{% set bed = params.BED|default('')|float(-999) %}
+	{% set have_bounds = 1 if params.MESH_MIN is defined and params.MESH_MAX is defined else 0 %}
+	{% set n_points = plan.points|default([])|length %}
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=probed_count VALUE=0
+	
+	{% if will_probe == 1 %}
+	
+	
+	
+	_BED_MESH_INVALIDATE
+	BED_MESH_CLEAR
+	{% if bounds_ok == 1 and have_bounds == 1 and pc != "" %}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	BED_MESH_CALIBRATE MESH_MIN={params.MESH_MIN} MESH_MAX={params.MESH_MAX} PROBE_COUNT={pc} ALGORITHM={algo} ADAPTIVE=0 ADAPTIVE_MARGIN=0 LIFT_SPEED=15 TAIL=0.05 MCUTARE=1 LIFTLAST=1 ZLEAD=10
+	{% else %}
+	
+	
+	BED_MESH_CALIBRATE LIFT_SPEED=15 TAIL=0.05 MCUTARE=1 LIFTLAST=1 ZLEAD=10
+	{% endif %}
+	_BED_MESH_RECORD BED={bed}
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=probed_count VALUE={n_points}
+	
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=checked_this_session VALUE=1
+	{% else %}
+	
+	
+	{% endif %}
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_ENSURE VARIABLE=last_probed VALUE={will_probe}
+	
+	
+	
+	
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=will_probe VALUE=1
+	SET_GCODE_VARIABLE MACRO=_BED_MESH_PLAN VARIABLE=bounds_ok VALUE=0
+
+[gcode_macro _SAVE_CONFIG_IF_PENDING]
+description = Write staged calibration to disk, but only when something has actually been staged
+variable_last_wrote = -1
+gcode = 
+	_TEST_RECORD AT=save_config
+	SET_GCODE_VARIABLE MACRO=_SAVE_CONFIG_IF_PENDING VARIABLE=last_wrote VALUE=0
+
+[stepper_x]
+step_pin = PF0
+dir_pin = PF1
+enable_pin = !PD7
+microsteps = 16
+rotation_distance = 40
+endstop_pin = ^PE5
+position_endstop = 0
+position_max = 200
+homing_speed = 50
+
+[stepper_y]
+step_pin = PF6
+dir_pin = !PF7
+enable_pin = !PF2
+microsteps = 16
+rotation_distance = 40
+endstop_pin = ^PJ1
+position_endstop = 0
+position_max = 200
+homing_speed = 50
+
+[stepper_z]
+step_pin = PL3
+dir_pin = PL1
+enable_pin = !PK0
+microsteps = 16
+rotation_distance = 8
+endstop_pin = PK1
+position_endstop = 0.0
+position_max = 200
+
+[extruder]
+step_pin = PA4
+dir_pin = PA6
+enable_pin = !PA2
+microsteps = 16
+rotation_distance = 33.5
+nozzle_diameter = 0.400
+filament_diameter = 1.750
+heater_pin = PB4
+sensor_type = EPCOS 100K B57560G104F
+sensor_pin = PK5
+control = pid
+pid_kp = 22.2
+pid_ki = 1.08
+pid_kd = 114
+min_temp = 0
+max_temp = 250
+min_extrude_temp = 0
+
+[heater_bed]
+heater_pin = PH5
+sensor_type = EPCOS 100K B57560G104F
+sensor_pin = PK6
+control = watermark
+min_temp = 0
+max_temp = 130
+
+[mcu]
+serial = /dev/ttyACM0
+
+[printer]
+kinematics = cartesian
+max_velocity = 300
+max_accel = 3000
+max_z_velocity = 15
+max_z_accel = 100
+
+[load_cell_probe]
+z_offset = 0
+sensor_type = ads1220
+speed = 10.0
+cs_pin = PJ2
+data_ready_pin = PJ3
+counts_per_gram = 100
+reference_tare_counts = 1000
+drift_filter_cutoff_frequency = 0.8
+buzz_filter_cutoff_frequency = 100.0
+notch_filter_frequencies = 50, 60
+
+[bed_mesh]
+speed = 250
+horizontal_move_z = 5
+mesh_min = 10, 7
+mesh_max = 190, 170
+probe_count = 4, 3
+no_go_traverse_z = 6
+no_go_region_1_min = 75, 0
+no_go_region_1_max = 125, 34
+no_go_boundary_tolerance = 10
+
+[bed_mesh default]
+version = 1
+points = 
+	0.0, 0.0, 0.0, 0.0
+	0.0, 0.0, 0.0, 0.0
+	0.0, 0.0, 0.0, 0.0
+x_count = 4
+y_count = 3
+mesh_x_pps = 2
+mesh_y_pps = 2
+algo = lagrange
+tension = 0.2
+min_x = 10.0
+max_x = 190.0
+min_y = 7.0
+max_y = 170.0
+
+[save_variables]
+filename = /tmp/klippy_test_print_start_phase_variables.cfg
+
+[print_stats]
+
+[pause_resume]
+
+[display_status]
+
+[gcode_macro NOZZLE_WIPE_SMART]
+gcode = 
+	_TEST_RECORD AT=wipe
+
+[gcode_macro ANTI_OOZE_NOZZLE_DOCK]
+gcode = 
+	_TEST_RECORD AT=dock
+
+[gcode_macro LED_PRINTING]
+gcode = 
+	_TEST_RECORD AT=led_printing
+
+[gcode_macro CUT_FILAMENT]
+gcode = 
+	_TEST_RECORD AT=cut_filament
+
+[gcode_macro LED_SETUP_PROGRESS]
+gcode = 
+
+[gcode_macro LED_COMPLETE]
+gcode = 
+
+[gcode_macro M107]
+gcode = 
+
+[gcode_macro _TEST_RECORD]
+variable_seen = []
+variable_last_t = -1.0
+gcode = 
+	{% set mark = printer["gcode_macro _PRINT_START_MARK"] %}
+	{% set me = printer["gcode_macro _TEST_RECORD"] %}
+	{% if mark.phase_t|float < me.last_t|float %}
+	{ action_raise_error("phase_t went backwards: %s after %s"
+	% (mark.phase_t, me.last_t)) }
+	{% endif %}
+	{% set seen = me.seen + [params.AT ~ ":" ~ mark.phase] %}
+	SET_GCODE_VARIABLE MACRO=_TEST_RECORD VARIABLE=seen VALUE='{seen|tojson}'
+	SET_GCODE_VARIABLE MACRO=_TEST_RECORD VARIABLE=last_t VALUE={mark.phase_t}
+
+[gcode_macro _TEST_RESET]
+gcode = 
+	SET_GCODE_VARIABLE MACRO=_TEST_RECORD VARIABLE=seen VALUE="[]"
+
+[gcode_macro ASSERT_SEEN]
+gcode = 
+	{% set got = printer["gcode_macro _TEST_RECORD"].seen|join(" ") %}
+	{% set want = params.WANT|default("") %}
+	{% if got != want %}
+	{ action_raise_error("stubs saw '%s', expected '%s'" % (got, want)) }
+	{% endif %}
+
+[gcode_macro ASSERT_PHASE]
+gcode = 
+	{% set got = printer["gcode_macro _PRINT_START_MARK"].phase %}
+	{% set want = params.NAME|default("")|lower %}
+	{% if got is not string or got != want %}
+	{ action_raise_error("phase is %r, expected %r" % (got, want)) }
+	{% endif %}
+
+[gcode_macro ASSERT_SEQ]
+gcode = 
+	{% set got = printer["gcode_macro _PRINT_START_MARK"].seq %}
+	{% if got != params.SEQ|int %}
+	{ action_raise_error("seq is %s, expected %s" % (got, params.SEQ)) }
+	{% endif %}
+
+[gcode_macro ASSERT_HEATERS_OFF]
+gcode = 
+	{% if printer.extruder.target != 0 or printer.heater_bed.target != 0 %}
+	{ action_raise_error("heaters still on: extruder %s, bed %s"
+	% (printer.extruder.target,
+	printer.heater_bed.target)) }
+	{% endif %}
+
+[gcode_macro ASSERT_PHASE_T]
+gcode = 
+	{% set got = printer["gcode_macro _PRINT_START_MARK"].phase_t %}
+	{% set now = printer.toolhead.estimated_print_time %}
+	{% if got is not number or got < 0 or got > now + 0.001 %}
+	{ action_raise_error("phase_t is %r, the clock reads %s" % (got, now)) }
+	{% endif %}
+
+[gcode_macro ASSERT_MESH_PLAN]
+gcode = 
+	{% set plan = printer["gcode_macro _BED_MESH_PLAN"] %}
+	{% set ensure = printer["gcode_macro _BED_MESH_ENSURE"] %}
+	{% set ns = namespace(got=[]) %}
+	{% for p in plan.points %}
+	{% set ns.got = ns.got + ["%.2f,%.2f" % (p[0], p[1])] %}
+	{% endfor %}
+	{% set got = ns.got|join("/") %}
+	{% set want = params.POINTS|default("") %}
+	{% if got != want %}
+	{ action_raise_error("points are '%s', expected '%s'" % (got, want)) }
+	{% endif %}
+	{% if ensure.probed_count != params.PROBED_COUNT|int %}
+	{ action_raise_error("probed_count is %s, expected %s"
+	% (ensure.probed_count, params.PROBED_COUNT)) }
+	{% endif %}
+	{% if ensure.last_probed != params.LAST_PROBED|int %}
+	{ action_raise_error("last_probed is %s, expected %s"
+	% (ensure.last_probed, params.LAST_PROBED)) }
+	{% endif %}
+=======================
+Extruder max_extrude_ratio=0.266081
+Loaded MCU 'mcu' 135 commands (f493ef8b / gcc: (GCC) 5.4.0 binutils: (GNU Binutils) 2.26.20160125)
+MCU 'mcu' config: ADC_MAX=1023 BUS_PINS_spi=PB3,PB2,PB1 BUS_PINS_twi=PD0,PD1 CLOCK_FREQ=16000000 MCU=atmega2560 PWM_MAX=255 RECEIVE_WINDOW=192 RESERVE_PINS_serial=PE0,PE1 SERIAL_BAUD=250000 STATS_SUMSQ_BASE=256 STEPPER_OPTIMIZED_UNSTEP=40 STEPPER_STEP_BOTH_EDGE=1
+Sending MCU 'mcu' printer configuration...
+Configured MCU 'mcu' (500 moves)
+bed_mesh: generated points
+Index |  Tool Adjusted  |   Probe
+  0   | (10.0, 7.0)     | (10.0, 7.0)
+  1   | (70.0, 7.0)     | (70.0, 7.0)
+  2   | (130.0, 7.0)    | (130.0, 7.0)
+  3   | (190.0, 7.0)    | (190.0, 7.0)
+  4   | (190.0, 88.5)   | (190.0, 88.5)
+  5   | (130.0, 88.5)   | (130.0, 88.5)
+  6   | (70.0, 88.5)    | (70.0, 88.5)
+  7   | (10.0, 88.5)    | (10.0, 88.5)
+  8   | (10.0, 170.0)   | (10.0, 170.0)
+  9   | (70.0, 170.0)   | (70.0, 170.0)
+  10  | (130.0, 170.0)  | (130.0, 170.0)
+  11  | (190.0, 170.0)  | (190.0, 170.0)
+Running full garbage collection and freezing
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+min_x :  10.0
+max_x :  190.0
+min_y :  7.0
+max_y :  170.0
+x_count :  4
+y_count :  3
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  lagrange
+tension :  0.2
+bed_mesh: Mesh Min: (10.00,7.00) Mesh Max: (190.00,170.00)
+bed_mesh: Mesh grid size - X:10, Y:7
+Mesh X,Y: 10,7
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: lagrange
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: probing, first print since startup
+HOTEND: 150.0C under the bed probe, 218.0C after it
+Updated Mesh Configuration:
+x_count: 4
+y_count: 4
+mesh_x_pps: 2
+mesh_y_pps: 2
+algo: bicubic
+tension: 0.2
+load_cell_probe: tare=0 raw_range=[-199000,201000] trigger_mode=grams
+probe: at 50.000,20.000 bed will contact at z=0.000000
+probe: at 75.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,46.000 bed will contact at z=0.000000
+probe: at 110.000,46.000 bed will contact at z=0.000000
+probe: at 80.000,46.000 bed will contact at z=0.000000
+probe: at 50.000,46.000 bed will contact at z=0.000000
+probe: at 50.000,72.000 bed will contact at z=0.000000
+probe: at 80.000,72.000 bed will contact at z=0.000000
+probe: at 110.000,72.000 bed will contact at z=0.000000
+probe: at 140.000,72.000 bed will contact at z=0.000000
+probe: at 140.000,98.000 bed will contact at z=0.000000
+probe: at 110.000,98.000 bed will contact at z=0.000000
+probe: at 80.000,98.000 bed will contact at z=0.000000
+probe: at 50.000,98.000 bed will contact at z=0.000000
+bed_mesh: Replacing value at no-go index 2 (110.0000, 20.0000): estimated value = 0.000000, estimated w/ z_offset = 0.000000
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  98.0
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,98.00)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+Mesh Bed Leveling Complete
+save_config: set [bed_mesh default] version = 1
+save_config: set [bed_mesh default] points = 
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+save_config: set [bed_mesh default] x_count = 4
+save_config: set [bed_mesh default] y_count = 4
+save_config: set [bed_mesh default] mesh_x_pps = 2
+save_config: set [bed_mesh default] mesh_y_pps = 2
+save_config: set [bed_mesh default] algo = bicubic
+save_config: set [bed_mesh default] tension = 0.2
+save_config: set [bed_mesh default] min_x = 50.0
+save_config: set [bed_mesh default] max_x = 140.0
+save_config: set [bed_mesh default] min_y = 20.0
+save_config: set [bed_mesh default] max_y = 98.0
+Bed Mesh state has been saved to profile [default]
+for the current session.  The SAVE_CONFIG command will
+update the printer config file and restart the printer.
+BED MESH: stored 50.0,20.0 to 140.0,98.0 taken at bed 65.0C
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=1
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+Error evaluating 'gcode_macro ASSERT_SEEN:gcode': gcode.CommandError: stubs saw 'wipe:home resonance_unforced:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle', expected 'wipe:home resonance:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle'
+Traceback (most recent call last):
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/extras/gcode_macro.py", line 70, in render
+    return str(self.template.render(context))
+               ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "/root/kan462-venv/lib/python3.14/site-packages/jinja2/environment.py", line 1295, in render
+    self.environment.handle_exception()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/root/kan462-venv/lib/python3.14/site-packages/jinja2/environment.py", line 942, in handle_exception
+    raise rewrite_traceback_stack(source=source)
+  File "<template>", line 5, in top-level template code
+  File "/mnt/c/Users/jack/kl-no-resonance/klippy/extras/gcode_macro.py", line 98, in _action_raise_error
+    raise self.printer.command_error(msg)
+gcode.CommandError: stubs saw 'wipe:home resonance_unforced:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle', expected 'wipe:home resonance:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle'
+Error evaluating 'gcode_macro ASSERT_SEEN:gcode': gcode.CommandError: stubs saw 'wipe:home resonance_unforced:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle', expected 'wipe:home resonance:home_z dock:resonance save_config:mesh dock:save_config led_printing:bed_settle'
+
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  98.0
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,98.00)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: reusing the stored mesh, 50.0,20.0 to 140.0,98.0 taken at bed 65.0C
+HOTEND: mesh reused, no probe to ramp under, going straight to the print temperature
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=0
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  98.0
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,98.00)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: probing, stored mesh 50.0,20.0 to 140.0,98.0 does not cover 50.0,20.0 to 140.0,100.0
+HOTEND: 150.0C under the bed probe, 218.0C after it
+Updated Mesh Configuration:
+x_count: 4
+y_count: 4
+mesh_x_pps: 2
+mesh_y_pps: 2
+algo: bicubic
+tension: 0.2
+load_cell_probe: tare=0 raw_range=[-199000,201000] trigger_mode=grams
+probe: at 50.000,20.000 bed will contact at z=0.000000
+probe: at 75.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,20.000 bed will contact at z=0.000000
+probe: at 140.000,46.663 bed will contact at z=0.000000
+probe: at 110.000,46.663 bed will contact at z=0.000000
+probe: at 80.000,46.663 bed will contact at z=0.000000
+probe: at 50.000,46.663 bed will contact at z=0.000000
+probe: at 50.000,73.325 bed will contact at z=0.000000
+probe: at 80.000,73.325 bed will contact at z=0.000000
+probe: at 110.000,73.325 bed will contact at z=0.000000
+probe: at 140.000,73.325 bed will contact at z=0.000000
+probe: at 140.000,99.975 bed will contact at z=0.000000
+probe: at 110.000,99.975 bed will contact at z=0.000000
+probe: at 80.000,99.975 bed will contact at z=0.000000
+probe: at 50.000,99.975 bed will contact at z=0.000000
+bed_mesh: Replacing value at no-go index 2 (110.0000, 20.0000): estimated value = 0.000000, estimated w/ z_offset = 0.000000
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  99.97999999999999
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,99.98)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+Mesh Bed Leveling Complete
+save_config: set [bed_mesh default] version = 1
+save_config: set [bed_mesh default] points = 
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+save_config: set [bed_mesh default] x_count = 4
+save_config: set [bed_mesh default] y_count = 4
+save_config: set [bed_mesh default] mesh_x_pps = 2
+save_config: set [bed_mesh default] mesh_y_pps = 2
+save_config: set [bed_mesh default] algo = bicubic
+save_config: set [bed_mesh default] tension = 0.2
+save_config: set [bed_mesh default] min_x = 50.0
+save_config: set [bed_mesh default] max_x = 140.0
+save_config: set [bed_mesh default] min_y = 20.0
+save_config: set [bed_mesh default] max_y = 99.97999999999999
+Bed Mesh state has been saved to profile [default]
+for the current session.  The SAVE_CONFIG command will
+update the printer config file and restart the printer.
+BED MESH: stored 50.0,20.0 to 140.0,99.97999999999999 taken at bed 65.0C
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=1
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000 bed=65.0 extruder=215.0 material=PLA
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  4
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  bicubic
+tension :  0.2
+min_x :  50.0
+max_x :  140.0
+min_y :  20.0
+max_y :  99.97999999999999
+bed_mesh: Mesh Min: (50.00,20.00) Mesh Max: (140.00,99.98)
+bed_mesh: Mesh grid size - X:10, Y:10
+Mesh X,Y: 10,10
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: bicubic
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=2 phase=wipe t=0.000
+PRINT_START_MARK seq=3 phase=home_z t=0.000
+PRINT_START_MARK seq=4 phase=resonance t=0.000 swept=0
+PRINT_START_MARK seq=5 phase=dock_pre_mesh t=0.000
+PRINT_START_MARK seq=6 phase=bed_wait t=0.000
+BED MESH: probing, no usable mesh region from the slicer
+HOTEND: 150.0C under the bed probe, 218.0C after it
+load_cell_probe: tare=0 raw_range=[-199000,201000] trigger_mode=grams
+probe: at 10.000,7.000 bed will contact at z=0.000000
+probe: at 70.000,7.000 bed will contact at z=0.000000
+probe: at 130.000,7.000 bed will contact at z=0.000000
+probe: at 190.000,7.000 bed will contact at z=0.000000
+probe: at 190.000,88.500 bed will contact at z=0.000000
+probe: at 130.000,88.500 bed will contact at z=0.000000
+probe: at 70.000,88.500 bed will contact at z=0.000000
+probe: at 10.000,88.500 bed will contact at z=0.000000
+probe: at 10.000,170.000 bed will contact at z=0.000000
+probe: at 70.000,170.000 bed will contact at z=0.000000
+probe: at 130.000,170.000 bed will contact at z=0.000000
+probe: at 190.000,170.000 bed will contact at z=0.000000
+bed_mesh: probe/mesh parameters:
+x_count :  4
+y_count :  3
+mesh_x_pps :  2
+mesh_y_pps :  2
+algo :  lagrange
+tension :  0.2
+min_x :  10.0
+max_x :  190.0
+min_y :  7.0
+max_y :  170.0
+bed_mesh: Mesh Min: (10.00,7.00) Mesh Max: (190.00,170.00)
+bed_mesh: Mesh grid size - X:10, Y:7
+Mesh X,Y: 10,7
+Mesh Offsets: X=0.0000, Y=0.0000
+Mesh Average: 0.00
+Mesh Range: min=0.0000 max=0.0000
+Interpolation Algorithm: lagrange
+Measured points:
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000  0.000000
+
+Mesh Bed Leveling Complete
+save_config: set [bed_mesh default] version = 1
+save_config: set [bed_mesh default] points = 
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+  0.000000, 0.000000, 0.000000, 0.000000
+save_config: set [bed_mesh default] x_count = 4
+save_config: set [bed_mesh default] y_count = 3
+save_config: set [bed_mesh default] mesh_x_pps = 2
+save_config: set [bed_mesh default] mesh_y_pps = 2
+save_config: set [bed_mesh default] algo = lagrange
+save_config: set [bed_mesh default] tension = 0.2
+save_config: set [bed_mesh default] min_x = 10.0
+save_config: set [bed_mesh default] max_x = 190.0
+save_config: set [bed_mesh default] min_y = 7.0
+save_config: set [bed_mesh default] max_y = 170.0
+Bed Mesh state has been saved to profile [default]
+for the current session.  The SAVE_CONFIG command will
+update the printer config file and restart the printer.
+BED MESH: stored 10.0,7.0 to 190.0,170.0 taken at bed 65.0C
+PRINT_START_MARK seq=7 phase=mesh t=0.000 probed=1
+PRINT_START_MARK seq=8 phase=save_config t=0.000 wrote=0
+PRINT_START_MARK seq=9 phase=dock t=0.000
+PRINT_START_MARK seq=10 phase=hotend_wait_180 t=0.000
+PRINT_START_MARK seq=11 phase=hotend_wait_target t=0.000
+PRINT_START_MARK seq=12 phase=bed_settle t=0.000
+PRINT_START_MARK seq=13 phase=handover t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000
+PRINT_START_MARK seq=1 phase=home t=0.000
+action:cancel
+PRINT_START_MARK seq=0 phase=start t=0.000
+PRINT_START_MARK seq=1 phase=home t=0.000
+PRINT_START_MARK seq=0 phase=start t=0.000
+Unfreezing garbage collection
