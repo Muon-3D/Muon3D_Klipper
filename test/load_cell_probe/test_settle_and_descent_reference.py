@@ -290,6 +290,24 @@ def test_7_wrong_way_allowance_grows_with_descent_time(mod):
           ' stopped' % (-w_deep,))
 
 
+def test_8_mcutare_zero_follows_the_descent(mod):
+    # After a big shift the descent's own zero becomes the approximate zero,
+    # so the next tap is still fresh (MCUTARE) and nothing is rejected.
+    w = zl.World(real=10.)
+    m, ph = build(mod, w)
+    ms.first_tap(m, w)
+    with zb.LogCapture() as cap:
+        assert ms.tap(m, w, wait=1., shift=-900000) is None
+        # note_baseline as run_tap calls it, with the tap's samples
+        m.note_baseline([[w.t, 0., w.counts()] for _ in range(64)])
+        assert abs(m._approx_tare - (zl.TARE_1 - 900000)) < 20000,             m._approx_tare
+        assert ms.tap(m, w, wait=1.) is None
+    assert m.paths == ['mcu', 'mcu'], m.paths
+    assert not [x for lv, x in cap.lines if 'rejected implausible' in x]
+    print('ok  8 MCUTARE: the descent zero becomes the approximate zero after'
+          ' a 900k shift; no rejection, the next tap stays on MCUTARE')
+
+
 def main():
     mod = tg.load_module(tg._paths.patched(
         'klippy/extras/load_cell_probe.py'))
@@ -299,7 +317,8 @@ def main():
              test_4_settle_goes_before_the_host_zero_after_travel,
              test_5_settle_param_and_mcutare_path,
              test_6_settle_bounds_creep_seen_by_the_trigger,
-             test_7_wrong_way_allowance_grows_with_descent_time]
+             test_7_wrong_way_allowance_grows_with_descent_time,
+             test_8_mcutare_zero_follows_the_descent]
     failed = []
     for t in tests:
         try:

@@ -1230,6 +1230,18 @@ class LoadCellProbingMove:
         counts = sorted(float(s[2]) for s in head)
         candidate = int(round(counts[len(counts) // 2]))
         prev = self._approx_tare
+        # An MCUTARE descent whose load watch took its reference from the
+        # descent's own first samples has already measured the zero the MCU
+        # used, before any contact (MCUTARE needs MIN_TARE_CLEARANCE_MM of
+        # clearance).  Take that, without the plausibility bound: after an
+        # X/Y move the real zero can be 900k from the last one (bradawl,
+        # 2026-12-01), and rejecting it left a stale zero that aged out.
+        watch = getattr(self, '_z_watch', None)
+        if (watch is not None and getattr(watch, '_ref_from_descent', False)
+                and watch._tare is not None):
+            self._approx_tare = int(watch._tare)
+            self._approx_tare_t = float(head[-1][0])
+            return
         # The bound grows by BASELINE_DRIFT_RATE_COUNTS a second since the
         # last accepted baseline, so a mesh whose drift once outran it is
         # not stuck on a stale zero for good.
