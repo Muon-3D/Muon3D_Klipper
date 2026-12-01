@@ -737,6 +737,7 @@ def test_10_configured_limits_are_in_status_and_the_log(mod):
             'z_backstop_ceiling_factor': 2.5,
             'z_backstop_ceiling_counts_config': 0,
             'z_backstop_wrong_way_factor': 1.0,
+            'z_backstop_wrong_way_rate_counts': 0.,
             'z_backstop_confirm_time': 0.02}
     assert st == want, st
     w2, cell2, homing2 = make_watch(

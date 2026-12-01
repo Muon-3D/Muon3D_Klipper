@@ -714,6 +714,7 @@ class ZLoadBackstop:
                       "during the Z move")
     REASON_FAILED = "the load watch failed during the Z move"
     MIN_CONSECUTIVE = 3
+    _wrong_way_rate = 0.
     # Under MCUTARE, the reference is the mean of this many samples from the
     # start of the descent (about 2 ms at 1938 sps).
     REF_SAMPLES = 4
@@ -745,6 +746,15 @@ class ZLoadBackstop:
                                "at least 0.5")
         self._confirm_time = config.getfloat(
             'z_move_abort_confirm_time', 0.020, minval=0.002, maxval=0.2)
+        # The wrong-way limit grows by this many counts for each second of
+        # the descent.  A long descent sees the zero creep: a Z home from
+        # the park height on bradawl (2026-12-01) descends ~150 mm in ~15 s
+        # while the zero creeps 20-40k counts a second after the X/Y homing
+        # moves, so a fixed 120000 stopped 4 of 5 homes, each then re-tared
+        # and retried.  A fault on the hot end moves the cell in tens of
+        # milliseconds, far faster than this.  0 keeps the fixed limit.
+        self._wrong_way_rate = config.getfloat(
+            'z_move_wrong_way_rate_counts', 0., minval=0.)
         for option in self.REMOVED_OPTIONS:
             if hasattr(config, 'deprecate'):
                 config.deprecate(option)
@@ -915,14 +925,23 @@ class ZLoadBackstop:
 
     def _judge(self, counts, t=None):
         dev = counts - self._tare
-        if self._ceiling and abs(dev) > self._ceiling:
+        # The creep allowance (z_move_wrong_way_rate_counts) for the time
+        # since the descent started.  It widens only the wrong-way side, of
+        # both rules: a press is judged against the fixed ceiling.
+        creep = 0.
+        if self._wrong_way_rate > 0. and t is not None:
+            creep = self._wrong_way_rate * max(0., t - self._start_time)
+        wrong_side = (self._direction in (-1, 1)
+                      and dev * self._direction < 0.)
+        ceiling = self._ceiling + (creep if wrong_side else 0.)
+        if self._ceiling and abs(dev) > ceiling:
             if not self._over_run:
                 self._over_t0 = t
             self._over_run += 1
         else:
             self._over_run = 0
         if (self._wrong and self._direction in (-1, 1)
-                and dev * self._direction < -self._wrong):
+                and dev * self._direction < -(self._wrong + creep)):
             if not self._wrong_run:
                 self._wrong_t0 = t
             self._wrong_run += 1
@@ -958,6 +977,7 @@ class ZLoadBackstop:
         # one arms); the rest is what is configured, readable at any time,
         # so an install can be checked with no probe having run.
         return {'z_backstop_ceiling_counts': self._ceiling,
+                'z_backstop_wrong_way_rate_counts': self._wrong_way_rate,
                 'z_backstop_wrong_way_counts': self._wrong,
                 'z_backstop_fired': self.last_fired,
                 'z_backstop_armed_rules': self._armed_rules,

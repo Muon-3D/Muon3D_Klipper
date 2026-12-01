@@ -252,6 +252,44 @@ def test_6_settle_bounds_creep_seen_by_the_trigger(mod):
                          real2))
 
 
+def test_7_wrong_way_allowance_grows_with_descent_time(mod):
+    # A Z home from the park height: ~150 mm at 10 mm/s while the zero
+    # creeps the wrong way at 30k counts a second (bradawl after the X/Y
+    # homing moves).  A fixed 120000 limit stops it after ~4 s; with
+    # z_move_wrong_way_rate_counts 40000 the home reaches the bed.
+    def run(rate, drift, real=150.):
+        w = zl.World(real=real, drift=drift, noise=False)
+        m, ph = build(mod, w)
+        m._param_helper = zl.ProbeParams(10.)
+        m._z_watch._wrong_way_rate = rate
+        try:
+            m.probing_move(zl.Gcmd(MCUTARE=0))
+            return None, w
+        except tg.CommandError as e:
+            return str(e), w
+    creep = lambda s: 30000. * s * -zl.PRESS
+    err, w = run(0., creep)
+    assert err is not None and WRONG in err, err
+    assert w.real > 50., w.real
+    err, w = run(40000., creep)
+    w_deep = w.real
+    # It reaches the bed, but deep: the creep moved the MCU trigger's zero
+    # too, so it needs the creep's worth of extra load to fire (0.6 mm in
+    # this 1M counts/mm world).  On the M1 this is the fast tap only; the
+    # confirm taps that set Z0 re-tare after a 1 mm lift.  A drift
+    # (high-pass) stage on the MCU would remove it.
+    assert err is None and -0.8 < w.real < 0., (err, w.real)
+    # A fast wrong-way change is still stopped: a 400k step 2 s in, when the
+    # limit is this world's 146k delta + 80k of allowance
+    step = lambda s: (400000. if s > 2. else 0.) * -zl.PRESS
+    err, w = run(40000., step)
+    assert err is not None and WRONG in err, err
+    print('ok  7 30k/s wrong-way creep over a 150 mm home: stopped with a'
+          ' fixed limit, reaches the bed with 40000/s (%.2f mm deep, the'
+          ' creep moved the trigger zero too); a fast 400k step is still'
+          ' stopped' % (-w_deep,))
+
+
 def main():
     mod = tg.load_module(tg._paths.patched(
         'klippy/extras/load_cell_probe.py'))
@@ -260,7 +298,8 @@ def main():
              test_3_real_press_still_caught_under_mcutare,
              test_4_settle_goes_before_the_host_zero_after_travel,
              test_5_settle_param_and_mcutare_path,
-             test_6_settle_bounds_creep_seen_by_the_trigger]
+             test_6_settle_bounds_creep_seen_by_the_trigger,
+             test_7_wrong_way_allowance_grows_with_descent_time]
     failed = []
     for t in tests:
         try:
