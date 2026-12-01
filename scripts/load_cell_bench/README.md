@@ -64,10 +64,17 @@ silicone sock, 100 Hz buzz filter unless stated otherwise.
 ### S1 `rest_noise.sh`: resting noise and fans (2 min)
 
 - **What it does:** holds the nozzle at Z5 and records 10 s with all fans
-  off, 10 s with the part fan at 25 %, and 10 s with it at 100 %.
+  off, 10 s with the part fan at 25 %, and 10 s with it at 100 %. Each state
+  is its own capture.
+- **Analysis:** `noise_report.py rest_off.jsonl rest_part25.jsonl rest_part100.jsonl`
 - **Bradawl:**
-  - Fans off: 5-15k counts peak-to-peak (sd about 1k).
-  - Part fan at 25 %: about 180k p-p, which is more than the 120k trigger.
+  - Cold, all fans off: sd about 1k (5-15k counts peak-to-peak).
+  - Heatsink fan running (the hot end above ~50 C): sd about 10k, at
+    570 Hz. The 100 Hz buzz filter removes it.
+  - Part fan at 25 %: sd about 9k. At 100 %: sd 69k, 237k p-p, which reaches
+    the 120k trigger.
+  - Compare the sd and the 2-98 % spread, not the full peak-to-peak, which
+    one spike can dominate.
 - **Look for:**
   - Fans-off noise well over 20k p-p means a loose part or something rubbing.
   - PRINT_START must keep the part fan off while it probes (it sends `M107`).
@@ -209,13 +216,32 @@ silicone sock, 100 Hz buzz filter unless stated otherwise.
     triggers, no failed command.
   - Tolerance retries are rare.
   - PROBE_ACCURACY sd is under 5 um.
-- **Bradawl:** see the report for the before and after tables.
+- **Bradawl, shipping code (100 Hz filter only):** all 6 fast meshes
+  aborted on the ceiling; cold homes passed only on 16 wrong-way re-tares.
+- **Bradawl, the final branch:** every event column 0; fast meshes 6 of 6
+  (21-22 s); cold mesh points repeat to 5 um median (24 um worst), hot to
+  20 um (44 um worst, the hot end still settling after the wipe); G28 Z after
+  the wipe within 11 um over 3 runs; PROBE_ACCURACY sd 4.4 um at 4 mm/s and
+  2.0 um at 5 mm/s.
+
+### S9 `long_home.sh`: Z homes from the park height, cold and hot (12 min)
+
+- **What it does:** 3 plain G28s (each parks high, so the next descends
+  ~150 mm), then heats to 135 C and runs PRINT_START's `G28 TOLERANCE=1`
+  from the park height 3 times.
+- **Bradawl:**
+  - Without the drift stage and the creep allowance, the zero creeps 20-40k
+    counts a second the wrong way when cold (wrong-way stops, re-tares). When
+    freshly hot it crept 125k toward the press in 11 s; the trigger fired
+    ~40 mm above the bed and the home failed.
+  - With them: 3 of 3 cold, 3 of 3 hot, no retries.
 
 ## Failure signatures
 
 | What you see | What it is | Suite |
 |---|---|---|
 | Each retry of a home lands ~0.28 mm higher | Mid-air trigger from Z resonance at the probe speed | S2, S3 |
+| Home: "moved the wrong way" and a re-tare, or a false touch far above the bed | Zero creep over a long (~15 s) fast descent | S9 |
 | "load ... exceeded the safety ceiling" with the nozzle mm above the bed, on a mesh | Stale MCUTARE reference after an XY move | S4, S8 |
 | "moved the wrong way", or a mid-air trigger, on the first tap after a long move | Zero creep after XY travel, tare taken on arrival | S4 |
 | Contact onset z walks the same way every touch | Plastic on the nozzle, or the hot end slipping | S7 (wipe first) |
