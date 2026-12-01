@@ -714,6 +714,9 @@ class ZLoadBackstop:
                       "during the Z move")
     REASON_FAILED = "the load watch failed during the Z move"
     MIN_CONSECUTIVE = 3
+    # Under MCUTARE, the reference is the mean of this many samples from the
+    # start of the descent (about 2 ms at 1938 sps).
+    REF_SAMPLES = 4
     # Options of the removed legs (KAN-4364/4682).  Accepted so a config
     # that still sets one loads, with a deprecation warning, and ignored.
     REMOVED_OPTIONS = (
@@ -747,6 +750,8 @@ class ZLoadBackstop:
                 config.deprecate(option)
             config.get(option, None)
         self._armed = False
+        self._ref_from_descent = False
+        self._ref_acc = []
         self._registered = False    # our client is on the load cell
         self._start_time = 0.
         self._tare = 0
@@ -789,6 +794,15 @@ class ZLoadBackstop:
             wrong = int(self._wrong_way_factor * abs(trigger_delta))
         self._start_time = start_time
         self._tare = tare_counts
+        # MCUTARE: the MCU zeroes on the first sample of the descent, and the
+        # host's _approx_tare can be far from it (an XY move shifts the
+        # bradawl zero by up to ~900k counts, more than the ceiling). Judge
+        # against the descent's own first samples instead, the same zero the
+        # MCU took.  None until REF_SAMPLES have arrived.
+        self._ref_from_descent = bool(mcutare)
+        self._ref_acc = []
+        if mcutare:
+            self._tare = None
         self._direction = press_direction
         self._ceiling = ceiling
         self._wrong = wrong
@@ -873,6 +887,13 @@ class ZLoadBackstop:
             for sample in msg['data']:
                 if sample[0] < self._start_time:
                     continue
+                if self._tare is None:
+                    self._ref_acc.append(sample[2])
+                    if len(self._ref_acc) < self.REF_SAMPLES:
+                        continue
+                    self._tare = int(round(sum(self._ref_acc)
+                                           / float(len(self._ref_acc))))
+                    continue
                 reason = self._judge(sample[2], sample[0])
                 if reason is not None:
                     self._fire(reason)
@@ -923,9 +944,11 @@ class ZLoadBackstop:
             return
         if done:
             self.last_fired = reason
-            logging.warning("load_cell_probe: Z move aborted: %s (tare %i,"
-                            " ceiling %i, wrong way %i)", reason,
-                            self._tare, self._ceiling, self._wrong)
+            logging.warning("load_cell_probe: Z move aborted: %s (tare %s,"
+                            " ceiling %i, wrong way %i%s)", reason,
+                            self._tare, self._ceiling, self._wrong,
+                            ", reference from the descent"
+                            if self._ref_from_descent else "")
         else:
             logging.info("load_cell_probe: Z load watch tripped (%s) but no"
                          " move could be aborted", reason)
@@ -966,6 +989,23 @@ class LoadCellProbingMove:
         # KAN-4770: MCUTARE reuses that zero only while it is this recent
         self._mcutare_max_zero_age = config.getfloat(
             'mcutare_max_zero_age', 5., minval=0.)
+        # Settle before the zero after an XY move.  The cell's zero jumps
+        # when the toolhead moves (friction hysteresis: up to ~900k counts
+        # after a 120 mm move on bradawl, 2026-12-01, sign set by the move's
+        # direction) and then creeps back over seconds: 20-130k at 100 ms,
+        # 10-40k at 500 ms.  A zero taken on arrival therefore drifts during
+        # the descent, toward a press after a -X/-Y move (an early, mid-air
+        # trigger) or away from it after a +X/+Y move (a wrong-way abort).
+        # Waiting tare_settle_time before the zero bounds that drift (39k
+        # peak over a 0.6 s descent at 200 ms, against 156k at 50 ms).  It
+        # applies only when the toolhead has moved more than
+        # tare_settle_travel in X/Y since the last tap, so the samples of
+        # one point pay nothing.  0 turns it off.
+        self._tare_settle_time = config.getfloat(
+            'tare_settle_time', 0., minval=0., maxval=1.)
+        self._tare_settle_travel = config.getfloat(
+            'tare_settle_travel', 1., minval=0.)
+        self._last_tap_xy = None
         # A probe that trips before the Z move starts ("Probe triggered
         # prior to movement") is retried this many times, each after a lift
         # of early_trigger_lift and a fresh host tare, instead of failing
@@ -1003,6 +1043,9 @@ class LoadCellProbingMove:
     _early_triggers = 0
     _approx_tare_t = None
     _mcutare_max_zero_age = 5.
+    _tare_settle_time = 0.
+    _tare_settle_travel = 1.
+    _last_tap_xy = None
     _tare_time = None
     _trigger_delta = None
     _trigger_press_dir = None
@@ -1287,8 +1330,32 @@ class LoadCellProbingMove:
                 toolhead.manual_move([None, None, z], speed)
         toolhead.wait_moves()
 
+    # Seconds to wait before this tap's zero: tare_settle_time when the
+    # toolhead has travelled in X/Y since the last tap, and never less than
+    # a SETTLE=<seconds> the command asks for.
+    def _settle_before_zero(self, gcmd):
+        settle = 0. if gcmd is None else gcmd.get_float('SETTLE', 0.)
+        toolhead = self._printer.lookup_object('toolhead')
+        pos = toolhead.get_position()
+        if self._tare_settle_time > 0.:
+            last = self._last_tap_xy
+            travelled = (last is None
+                         or math.hypot(pos[0] - last[0], pos[1] - last[1])
+                         > self._tare_settle_travel)
+            if travelled:
+                settle = max(settle, self._tare_settle_time)
+        self._last_tap_xy = (pos[0], pos[1])
+        return settle
+
+    def _dwell(self, delay):
+        # Queue time, not a host block.  drip_dwell does not re-prime the
+        # 0.25 s BUFFER_TIME_START a drained queue would otherwise pay.
+        toolhead = self._printer.lookup_object('toolhead')
+        getattr(toolhead, 'drip_dwell', toolhead.dwell)(delay)
+
     def _probing_move_once(self, gcmd, host_tare=False):
         self._config_helper.validate_probe_setup(gcmd)
+        _settle = self._settle_before_zero(gcmd)
         # tare the sensor just before probing
         _mcutare = 0 if gcmd is None else gcmd.get_int('MCUTARE', 0)
         _used_mcutare = False
@@ -1297,17 +1364,23 @@ class LoadCellProbingMove:
             self._mcu_tare(gcmd)
             _used_mcutare = True
         else:
+            # The host zero is measured from the samples after the settle,
+            # so the settle goes before it, and nothing waits between the
+            # zero and the descent for the cell to drift in.
+            if _settle > 0.:
+                self._dwell(_settle)
+                _settle = 0.
             self._tare_time = None
             self._pause_and_tare(gcmd)
         # get params for the homing move
         toolhead = self._printer.lookup_object('toolhead')
-        # SETTLE=<seconds>: queued quiet time before the descent, to bound
-        # how much of the travel ring the MCU can bake into its zero.  This
-        # is queue time, not a host block: it does not drain the move
-        # queue and so does not cost a re-prime.
-        _settle = 0. if gcmd is None else gcmd.get_float('SETTLE', 0.)
+        # MCUTARE: queued quiet time before the descent, to bound how much
+        # of the travel ring and creep the MCU can bake into its zero (it
+        # zeroes on the first sample of the descent).  This is queue time,
+        # not a host block: it does not drain the move queue and so does
+        # not cost a re-prime.
         if _settle > 0.:
-            toolhead.dwell(_settle)
+            self._dwell(_settle)
         pos = toolhead.get_position()
         z_min = self._z_min_position
         speed = self._param_helper.get_probe_params(gcmd)['probe_speed']
