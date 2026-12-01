@@ -215,8 +215,7 @@ class LoadCellHomeZ:
                                " not be clean. Z is set from the first"
                                " touch for now."
                                % (self.last_confirm_spread,))
-                        logging.info(msg)
-                        gcmd.respond_info(msg)
+                        gcmd.respond_info(msg)   # logs it too
                         if self.final_lift > 0.:
                             self._run("G91\nG1 Z%.3f F600"
                                       % (self.final_lift,))
