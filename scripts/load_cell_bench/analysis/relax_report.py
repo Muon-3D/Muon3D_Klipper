@@ -46,7 +46,8 @@ def main():
         f = np.median(F[fin, 1])
         vals = []
         for p in AT:
-            w = (F[:, 0] > e + p / 1000. - 0.01) & (F[:, 0] < e + p / 1000. + 0.01)
+            at = e + p / 1000.
+            w = (F[:, 0] > at - 0.01) & (F[:, 0] < at + 0.01)
             vals.append((np.median(F[w, 1]) - f) / 1000.)
             if p == 500:
                 left500 = max(left500, abs(vals[-1]))

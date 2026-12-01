@@ -4,7 +4,8 @@ r"""Summarise a suite run phase by phase, from its marks log and klippy.log.
 Every suite script writes lines '=== <phase> <unix time> line <klippy.log
 line>' to its log.  Copy the suite log and the klippy.log section it spans:
 
-    ssh root@<printer> "sed -n '<first line>,\$p' /home/printer_data/logs/klippy.log" > klippy_part.log
+    ssh root@<printer> "sed -n '<first line>,\$p' \
+        /home/printer_data/logs/klippy.log" > klippy_part.log
     python3 phase_report.py suite.log klippy_part.log [--values] [--verdict]
 
 On the printer the suites do this themselves (signoff.sh, service.sh).

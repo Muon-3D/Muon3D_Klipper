@@ -224,7 +224,8 @@ def test_6_settle_bounds_creep_seen_by_the_trigger(mod):
     # A creep after a -X move toward the press (counts fall), as an
     # exponential with tau 0.15 s and 500k in all (bradawl's jump after a
     # 120 mm move is up to ~900k).  This world's tare already waits 0.15 s
-    # for the queue to drain, so a tare on arrival still sees ~180k of it during the 0.6 s descent from 3 mm at 5 mm/s
+    # for the queue to drain, so a tare on arrival still sees ~180k of it
+    # during the 0.6 s descent from 3 mm at 5 mm/s
     # and trips in mid-air; after a 0.2 s settle the rest is well under.
     import math as _m
 
@@ -300,7 +301,8 @@ def test_8_mcutare_zero_follows_the_descent(mod):
         assert ms.tap(m, w, wait=1., shift=-900000) is None
         # note_baseline as run_tap calls it, with the tap's samples
         m.note_baseline([[w.t, 0., w.counts()] for _ in range(64)])
-        assert abs(m._approx_tare - (zl.TARE_1 - 900000)) < 20000,             m._approx_tare
+        assert abs(m._approx_tare - (zl.TARE_1 - 900000)) < 20000, \
+            m._approx_tare
         assert ms.tap(m, w, wait=1.) is None
     assert m.paths == ['mcu', 'mcu'], m.paths
     assert not [x for lv, x in cap.lines if 'rejected implausible' in x]
