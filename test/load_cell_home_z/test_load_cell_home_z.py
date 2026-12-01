@@ -359,7 +359,8 @@ class Test(unittest.TestCase):
         m = Machine()
         obj, cmd = make(m)
         cmd(FakeGcmd(SAMPLES_TOLERANCE=1.))
-        self.assertIn('PROBE SAMPLES_TOLERANCE=1.000', m.log)
+        self.assertIn('PROBE SAMPLES=3 SAMPLES_RESULT=median'
+                      ' SAMPLES_TOLERANCE=1.000', m.log)
 
     def test_trigger_counts_reaches_both_taps(self):
         # A TRIGGER_COUNTS= on the home reaches the fast approach and the
@@ -372,7 +373,8 @@ class Test(unittest.TestCase):
         self.assertEqual(len(probes), 2)
         self.assertTrue(probes[0].endswith('SAMPLES=1 TRIGGER_COUNTS=150000'))
         self.assertEqual(probes[1],
-                         'PROBE TRIGGER_COUNTS=150000 SAMPLES_TOLERANCE=1.000')
+                         'PROBE SAMPLES=3 SAMPLES_RESULT=median'
+                         ' TRIGGER_COUNTS=150000 SAMPLES_TOLERANCE=1.000')
 
     def test_no_trigger_counts_leaves_the_probe_default(self):
         m = Machine()
@@ -425,8 +427,107 @@ class OneDescent(unittest.TestCase):
         cmd(FakeGcmd())
         self.assertEqual(sorted(obj.get_status(0.)),
                          ['false_touches', 'last_attempts',
-                          'last_retry_travel', 'last_wrong_way_retries',
-                          'wrong_way_soft_retries'])
+                          'last_confirm_spread', 'last_confirm_taps',
+                          'last_confirm_walk', 'last_retry_travel',
+                          'last_wrong_way_retries', 'nozzle_check_count',
+                          'nozzle_check_failed', 'wrong_way_soft_retries'])
+
+
+class TapMachine(Machine):
+    """Each confirming PROBE records `confirm_taps` in the probe's tap
+    record; the first `dirty` confirms then fail the tolerance, as a
+    nozzle with plastic on it does."""
+    def __init__(self, confirm_taps, dirty=0, **kw):
+        Machine.__init__(self, **kw)
+        self.confirm_taps = list(confirm_taps)
+        self.dirty = dirty
+        self.taps = []
+
+    def probe(self, fast):
+        if not fast:
+            self.taps.extend(self.confirm_taps)
+            if self.dirty:
+                self.dirty -= 1
+                raise CommandError("Probe samples exceed samples_tolerance")
+        Machine.probe(self, fast)
+
+
+class TapProbe(FakeProbe):
+    def get_tap_count(self):
+        return len(self.m.taps)
+
+    def get_taps_since(self, after):
+        return self.m.taps[after:]
+
+
+def make_tapped(m, **opts):
+    obj, cmd = make(m, **opts)
+    obj.printer.objs['probe'] = TapProbe(m)
+    return obj, cmd
+
+
+class NozzleCheck(unittest.TestCase):
+    """2026-12-01: the confirm is three taps, median; its taps are logged
+    on every home, and with NOZZLE_CHECK=1 (PRINT_START's home after the
+    wipe) taps that will not agree hand back to PRINT_START, which wipes
+    again, instead of failing the print."""
+
+    def test_the_confirm_is_three_taps_median(self):
+        m = Machine()
+        obj, cmd = make(m)
+        cmd(FakeGcmd())
+        self.assertIn('PROBE SAMPLES=3 SAMPLES_RESULT=median', m.log)
+
+    def test_the_confirm_is_configurable(self):
+        m = Machine()
+        obj, cmd = make(m, confirm_samples=2,
+                        confirm_samples_result='average')
+        cmd(FakeGcmd())
+        self.assertIn('PROBE SAMPLES=2 SAMPLES_RESULT=average', m.log)
+
+    def test_the_confirms_taps_are_logged(self):
+        m = TapMachine([0.010, 0.002, 0.004])
+        obj, cmd = make_tapped(m)
+        cmd(FakeGcmd())
+        self.assertEqual(obj.last_confirm_taps, [0.01, 0.002, 0.004])
+        self.assertAlmostEqual(obj.last_confirm_spread, 0.008)
+        self.assertAlmostEqual(obj.last_confirm_walk, -0.006)
+        self.assertFalse(obj.nozzle_check_failed)
+
+    def test_a_dirty_confirm_hands_back_with_nozzle_check(self):
+        m = TapMachine([0.00, 0.05, 0.11], dirty=1)
+        obj, cmd = make_tapped(m)
+        g = FakeGcmd(NOZZLE_CHECK=1)
+        cmd(g)   # no error
+        self.assertTrue(obj.nozzle_check_failed)
+        self.assertEqual(obj.nozzle_check_count, 1)
+        self.assertAlmostEqual(obj.last_confirm_spread, 0.11)
+        self.assertTrue(any('may not be clean' in i for i in g.info))
+        # Z keeps the fast touch's frame, and the head ends final_lift up
+        self.assertAlmostEqual(m.off(), 0., places=6)
+        self.assertAlmostEqual(m.real, 11.)
+        self.assertFalse(m.cleared)
+        # the next home starts clear of it
+        m2 = TapMachine([0.0, 0.001, 0.002])
+        obj.printer.objs['probe'] = TapProbe(m2)
+        self.assertTrue(obj.get_status(0.)['nozzle_check_failed'])
+
+    def test_without_nozzle_check_a_dirty_confirm_is_an_error(self):
+        m = TapMachine([0.00, 0.05, 0.11], dirty=1)
+        obj, cmd = make_tapped(m)
+        with self.assertRaises(CommandError) as cm:
+            cmd(FakeGcmd())
+        self.assertIn('samples_tolerance', str(cm.exception))
+        self.assertFalse(obj.nozzle_check_failed)
+
+    def test_a_clean_home_clears_the_flag(self):
+        m = TapMachine([0.00, 0.05, 0.11], dirty=1)
+        obj, cmd = make_tapped(m)
+        cmd(FakeGcmd(NOZZLE_CHECK=1))
+        self.assertTrue(obj.nozzle_check_failed)
+        cmd(FakeGcmd(NOZZLE_CHECK=1))
+        self.assertFalse(obj.nozzle_check_failed)
+        self.assertEqual(obj.nozzle_check_count, 1)
 
 
 
@@ -669,7 +770,10 @@ class WrongWay(unittest.TestCase):
         self.assertEqual(len([i for i in g.info if 'wrong way' in i]), 1)
         self.assertFalse(any(i.startswith('!!') for i in g.info))
         i = m.log.index('G4 P500')
-        self.assertEqual(m.log[i + 1:i + 3], ['M400', 'LOAD_CELL_TARE'])
+        # no LOAD_CELL_TARE (2026-12-01): the retried probe takes its zero
+        self.assertEqual(m.log[i + 1], 'M400')
+        self.assertTrue(m.log[i + 2].startswith('PROBE'))
+        self.assertNotIn('LOAD_CELL_TARE', m.log)
         # the same frame: Z declared once, at the top, and the retry went
         # on from where the stopped probe ended
         self.assertEqual(self.floors(m), ['SET_KINEMATIC_POSITION Z=160.000'])

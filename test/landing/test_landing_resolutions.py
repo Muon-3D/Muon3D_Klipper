@@ -225,7 +225,9 @@ class B1PrintStartGate(_M1TestCase):
             self.assertNotRegex(l, r'settings\.load_cell_probe',
                                 'PRINT_START reads a saved z_offset')
         sets = [l for l in lines if l.startswith('SET_GCODE_OFFSET')]
-        self.assertEqual(sets, ['SET_GCODE_OFFSET Z={zoff}'])
+        # 2026-12-01: plus the hot end's growth from the probing to the
+        # print temperature (thermal Z), computed from the live offset
+        self.assertEqual(sets, ['SET_GCODE_OFFSET Z={zoff + growth}'])
 
     def test_live_offset_wins_over_a_different_saved_one(self):
         self.status['z_offset'] = 0.35
@@ -233,9 +235,17 @@ class B1PrintStartGate(_M1TestCase):
             'settings']['load_cell_probe']['z_offset'] = 1.9
         self.m1.timeline.clear()
         self.m1.run(START)
-        self.assertEqual([l for l in self.m1.timeline
-                          if l.startswith('SET_GCODE_OFFSET')],
-                         ['SET_GCODE_OFFSET Z=0.35'])
+        sets = [l for l in self.m1.timeline
+                if l.startswith('SET_GCODE_OFFSET')]
+        self.assertEqual(len(sets), 1, sets)
+        # the live 0.35, never the saved 1.9, plus thermal Z: 0.17 um per C
+        # from the probing temperature (OOZE_TEMP) to EXTRUDER=215
+        z = float(sets[0].split('Z=')[1])
+        growth = z - 0.35
+        self.assertGreater(growth, 0.)
+        self.assertLess(growth, 0.17 * (215 - 120) / 1000. + 1e-6)
+        ooze = 215 - growth * 1000. / 0.17
+        self.assertIn(round(ooze), (130, 135), ooze)
 
 
 # --- B2 -------------------------------------------------------------------

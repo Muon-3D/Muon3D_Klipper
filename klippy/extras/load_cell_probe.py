@@ -216,9 +216,16 @@ class ContinuousTareFilterHelper:
         # if filters are identical, no change required
         if self._active_design == gcmd_filter:
             return
-        # update MCU filter from GCode command
-        design = self._active_design.design_filter(gcmd.error)
+        # update MCU filter from GCode command.  MUON: design the filter the
+        # command asked for, and remember it as the active one.  Upstream
+        # designed _active_design again, so a command's filter parameters
+        # never reached the MCU and the config's filter always ran.  A
+        # command without them builds the config's design, so the next
+        # plain tap goes back to it.
+        error = gcmd.error if gcmd is not None else ValueError
+        design = gcmd_filter.design_filter(error)
         self._sos_filter.set_filter_design(design)
+        self._active_design = gcmd_filter
 
 
 # MUON: tell sensors sharing the load cell's ADC that a tap starts or ends
@@ -456,8 +463,20 @@ class LoadCellProbeConfigHelper:
         # default_trigger_counts unless calibration.cfg overrides it
         return self._trigger_counts if self._trigger_counts > 0 else None
 
+    # One trigger for every tap (bradawl, 2026-12-01).  A mesh tap that
+    # fires on a different count from the home's lands at a different depth
+    # below contact: 200000 read 8-10 um deeper than 120000, so the mesh was
+    # biased against Z0 and against the z_offset calibration.  200000 was
+    # there to ride out the ring of the 400 mm/s travel under a one-sample
+    # MCU zero; the settle before the zero (tare_settle_time) and the
+    # descent's own zero removed that, and 120000 meshed clean.  A
+    # mesh_trigger_counts already saved in a printer's calibration.cfg is
+    # still read (so the file stays valid) but not used.
     def get_mesh_trigger(self):
-        return self._mesh_trigger_counts, self._mesh_settle
+        return self._trigger_counts, self._mesh_settle
+
+    def get_saved_mesh_trigger(self):
+        return self._mesh_trigger_counts
 
     def get_trigger_percent(self, gcmd=None):
         trigger_percent = self._trigger_percent_param.get(gcmd)
@@ -1040,6 +1059,33 @@ class LoadCellProbingMove:
         self._early_trigger_lift = config.getfloat(
             'early_trigger_lift', 0.5, minval=0., maxval=5.)
         self._early_triggers = 0
+        # A probe stopped by the MCU's raw range ("Trigger analog error:
+        # RAW_RANGE": the load went past the calibrated lift-off load) is
+        # retried this many times, after a lift and a fresh host tare.  It
+        # is an overload stop, not a fault: a crash, a probe too fast, or
+        # now and then the lift-off sample of a touch on a soft preload
+        # spring (otter).  A second one in a row is an error, not latched.
+        self._raw_range_retries = config.getint(
+            'raw_range_retries', 1, minval=0, maxval=3)
+        self._raw_range_lift = config.getfloat(
+            'raw_range_lift', 1.0, minval=0., maxval=5.)
+        self._raw_range_trips = 0
+        # LOAD CELL FAULT (load_cell_fault).  A zero taken at rest within
+        # fault_rail_fraction of the ADC's full scale is a reading no
+        # mechanical load can make: before the cell gets there the hot end
+        # lifts off its preload seat.  It is a broken cell, bridge or cable
+        # (bradawl's ADC stepped to its negative rail at 61 C, no motion,
+        # 2026-11-30).  It latches: every probe is refused, m1_machine lists
+        # load_cell_fault and the start gate refuses a print, until
+        # LOAD_CELL_FAULT_RESET or a Klipper restart.  A cell that is still
+        # broken latches again on its next zero.
+        self._fault_rail_fraction = config.getfloat(
+            'fault_rail_fraction', 0.98, minval=0.5, maxval=1.)
+        self._fault_reason = None
+        # The Z of every tap's trigger, numbered, newest last.
+        # LOAD_CELL_HOME_Z reads its confirm's taps from here.
+        self._tap_count = 0
+        self._tap_zs = []
         # Z at which the last probe actually triggered, or None when no
         # probe has triggered yet in this session.
         self._last_trigger_z = None
@@ -1069,6 +1115,59 @@ class LoadCellProbingMove:
     _tare_time = None
     _trigger_delta = None
     _trigger_press_dir = None
+    _raw_range_retries = 0
+    _raw_range_lift = 1.0
+    _raw_range_trips = 0
+    _fault_rail_fraction = 0.98
+    _fault_reason = None
+    _tap_count = 0
+    _tap_zs = ()
+
+    # --- Load cell fault (see __init__) -------------------------------
+    FAULT_CODE = 'load_cell_fault'
+
+    def get_fault(self):
+        return self._fault_reason
+
+    def clear_fault(self):
+        self._fault_reason = None
+
+    def _check_fault(self):
+        if self._fault_reason is not None:
+            raise self._printer.command_error(
+                "Load cell fault: %s. Probing is stopped until it is"
+                " fixed. Contact Muon3D support (%s)."
+                % (self._fault_reason, self.FAULT_CODE))
+
+    # A zero at rest at the ADC's rail latches the fault (and raises).
+    def _check_rail(self, tare_counts):
+        try:
+            lo, hi = self._load_cell.get_sensor().get_range()
+        except Exception:
+            return
+        f = self._fault_rail_fraction
+        if f * lo < tare_counts < f * hi:
+            return
+        self._fault_reason = (
+            "the load cell reads %i counts at rest, at the limit of its"
+            " range (%i to %i): the load cell or its cable may be damaged"
+            % (tare_counts, lo, hi))
+        logging.error("load_cell_probe: %s: %s", self.FAULT_CODE,
+                      self._fault_reason)
+        self._check_fault()
+
+    def _note_tap(self, z):
+        self._tap_count += 1
+        zs = list(self._tap_zs)
+        zs.append((self._tap_count, z))
+        self._tap_zs = zs[-20:]
+
+    # The trigger Z of every tap after tap number `after`, oldest first.
+    def get_taps_since(self, after):
+        return [z for n, z in self._tap_zs if n > after]
+
+    def get_tap_count(self):
+        return self._tap_count
     _collect_start_time = None
 
     def _start_collector(self):
@@ -1132,6 +1231,8 @@ class LoadCellProbingMove:
         # KAN-3370: refuse a loaded nozzle before the bad zero is stored
         # anywhere (load cell, approximate tare) or sent to the MCU
         self._log_tare(tare_counts)
+        # A zero at the ADC's rail is a broken cell, not a load: latch it
+        self._check_rail(tare_counts)
         self._config_helper.check_tare_headroom(tare_counts, gcmd)
         # update sos_filter with any gcode parameter changes
         self._continuous_tare_filter_helper.update_from_command(gcmd)
@@ -1312,34 +1413,61 @@ class LoadCellProbingMove:
         return True
 
     EARLY_TRIGGER_MSG = "Probe triggered prior to movement"
+    RAW_RANGE_MSG = "RAW_RANGE"
+    OVERLOAD_CODE = 'load_cell_overload'
 
     # Probe towards z_min until the trigger_analog on the MCU triggers.
     # One move, armed on the tare taken at rest just before it (see
     # ZLoadBackstop for why there are no legs).  A trip before the move
-    # starts is retried (early_trigger_retries), each retry with a host
-    # tare.
+    # starts is retried (early_trigger_retries), and so is a raw range
+    # stop (raw_range_retries), each retry with a host tare.
     def probing_move(self, gcmd):
-        attempt = 0
+        early = raw = 0
         while True:
             try:
-                return self._probing_move_once(gcmd, host_tare=attempt > 0)
+                return self._probing_move_once(gcmd,
+                                               host_tare=early + raw > 0)
             except Exception as e:
                 # homing.probing_move raises it as a command_error; the
                 # message is what identifies it.
-                if (self.EARLY_TRIGGER_MSG not in str(e)
-                        or attempt >= self._early_trigger_retries
-                        or self._printer.is_shutdown()):
+                text = str(e)
+                is_early = (self.EARLY_TRIGGER_MSG in text
+                            and early < self._early_trigger_retries)
+                is_raw = self.RAW_RANGE_MSG in text
+                if not (is_early or is_raw) or self._printer.is_shutdown():
                     raise
-                attempt += 1
-                self._early_triggers += 1
-                msg = ("load_cell_probe: probe triggered before moving;"
-                       " lifting %.2f mm, re-taring and trying again"
-                       " (retry %d of %d)"
-                       % (self._early_trigger_lift, attempt,
-                          self._early_trigger_retries))
+                gcode = self._printer.lookup_object('gcode')
+                if is_early:
+                    early += 1
+                    self._early_triggers += 1
+                    msg = ("load_cell_probe: probe triggered before moving;"
+                           " lifting %.2f mm, re-taring and trying again"
+                           " (retry %d of %d)"
+                           % (self._early_trigger_lift, early,
+                              self._early_trigger_retries))
+                    logging.warning(msg)
+                    gcode.respond_info(msg)
+                    self._lift_for_retry()
+                    continue
+                self._raw_range_trips += 1
+                if raw >= self._raw_range_retries:
+                    raise self._printer.command_error(
+                        "The load on the nozzle went past the load cell's"
+                        " safe range %d time%s in a row (%s). Check that"
+                        " nothing presses on the nozzle, then home again."
+                        " If it keeps happening the load cell may be"
+                        " damaged: contact Muon3D support. [%s]"
+                        % (raw + 1, "" if raw == 0 else "s",
+                           self.OVERLOAD_CODE, text))
+                raw += 1
+                msg = ("load_cell_probe: the load went past the load cell's"
+                       " safe range (an overload stop); lifting %.2f mm,"
+                       " re-taring and trying again (retry %d of %d)"
+                       % (self._raw_range_lift, raw,
+                          self._raw_range_retries))
                 logging.warning(msg)
-                self._printer.lookup_object('gcode').respond_info(msg)
-                self._lift_for_retry()
+                gcode.respond_info(msg)
+                self._lift_for_retry(self._raw_range_lift)
 
     # Up and clear before the retry's tare, so the new zero is not taken
     # with the nozzle on the plate.  Never above the axis maximum: the Z
@@ -1348,15 +1476,17 @@ class LoadCellProbingMove:
     def set_lift_ceiling(self, z):
         self.lift_ceiling = z
 
-    def _lift_for_retry(self):
+    def _lift_for_retry(self, lift=None):
         toolhead = self._printer.lookup_object('toolhead')
-        if self._early_trigger_lift > 0.:
+        if lift is None:
+            lift = self._early_trigger_lift
+        if lift > 0.:
             pos = toolhead.get_position()
             eventtime = self._printer.get_reactor().monotonic()
             z_max = toolhead.get_status(eventtime)['axis_maximum'][2]
             if self.lift_ceiling is not None:
                 z_max = min(z_max, self.lift_ceiling)
-            z = min(pos[2] + self._early_trigger_lift, z_max)
+            z = min(pos[2] + lift, z_max)
             if z > pos[2]:
                 speed = self._param_helper.get_probe_params()['lift_speed']
                 toolhead.manual_move([None, None, z], speed)
@@ -1386,6 +1516,7 @@ class LoadCellProbingMove:
         getattr(toolhead, 'drip_dwell', toolhead.dwell)(delay)
 
     def _probing_move_once(self, gcmd, host_tare=False):
+        self._check_fault()
         self._config_helper.validate_probe_setup(gcmd)
         _settle = self._settle_before_zero(gcmd)
         # tare the sensor just before probing
@@ -1455,6 +1586,7 @@ class LoadCellProbingMove:
         # Where this tap actually stopped.  _nozzle_is_clear() needs it to
         # decide whether the next descent may take a relative MCU zero.
         self._last_trigger_z = epos[2]
+        self._note_tap(epos[2])
         return epos, collector
 
     # Wait for the MCU to trigger with no movement
@@ -1487,6 +1619,10 @@ class LoadCellProbingMove:
             'trigger_mode': self._trigger_mode,
             'last_trigger_time': trig_time,
             'early_triggers': self._early_triggers,
+            'raw_range_trips': self._raw_range_trips,
+            'load_cell_fault': self._fault_reason is not None,
+            'load_cell_fault_reason': self._fault_reason or '',
+            'tap_count': self._tap_count,
         }
         if self._z_watch is not None:
             status.update(self._z_watch.get_status())
@@ -1622,6 +1758,24 @@ class LoadCellProbeCommands:
         gcode.register_command("LOAD_CELL_CALIBRATE_MAX",
             self.cmd_LOAD_CELL_CALIBRATE_MAX,
             desc=self.cmd_LOAD_CELL_CALIBRATE_MAX_help)
+        gcode.register_command("LOAD_CELL_FAULT_RESET",
+            self.cmd_LOAD_CELL_FAULT_RESET,
+            desc=self.cmd_LOAD_CELL_FAULT_RESET_help)
+
+    cmd_LOAD_CELL_FAULT_RESET_help = (
+        "Clear a latched load cell fault (it latches again on the next zero"
+        " if the cell still reads at its limit)")
+
+    def cmd_LOAD_CELL_FAULT_RESET(self, gcmd):
+        move = self._load_cell_probing_move
+        reason = move.get_fault()
+        move.clear_fault()
+        if reason is None:
+            gcmd.respond_info("No load cell fault is latched")
+        else:
+            logging.info("load_cell_probe: fault cleared by"
+                         " LOAD_CELL_FAULT_RESET (was: %s)", reason)
+            gcmd.respond_info("Load cell fault cleared (was: %s)" % (reason,))
 
     cmd_LOAD_CELL_TEST_TAP_help = "Tap the load cell probe to verify operation"
 
@@ -1713,6 +1867,11 @@ class LoadCellPrinterProbe:
         probe.ProbeVirtualEndstopDeprecation(config)
         self._printer.add_object('probe', self)
         self.set_lift_ceiling = load_cell_probing_move.set_lift_ceiling
+        # the tap record, for LOAD_CELL_HOME_Z's nozzle check
+        self.get_tap_count = load_cell_probing_move.get_tap_count
+        self.get_taps_since = load_cell_probing_move.get_taps_since
+        # the latched fault's reason or None, for m1_machine
+        self.get_load_cell_fault = load_cell_probing_move.get_fault
         self._printer.register_event_handler("klippy:connect",
                                              self._log_guard_settings)
 
