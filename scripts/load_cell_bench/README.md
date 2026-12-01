@@ -18,18 +18,46 @@ There are three layers:
 - **`suites/`** runs on the printer. Each suite is one shell script. Every
   phase writes `=== <phase> <unix time> line <klippy.log line>` to the
   suite's log.
-- **`analysis/`** runs on a PC with numpy and scipy. It turns a capture or a
-  suite log into the numbers below.
+- **`analysis/`** turns a capture or a suite log into the numbers below. It
+  needs numpy (and scipy for `filters.py`): a PC, or the printer's own
+  `/opt/klipper/klippy_env/bin/python`, which is what `signoff.sh` and
+  `service.sh` use.
+
+## Which suites, when (the tiers)
+
+| Tier | When | Run | Time | Result |
+|---|---|---|---|---|
+| **Sign-off** | Every new printer, before it ships | `signoff.sh` (S1, S8, S9) | ~50 min | One PASS or FAIL, in `signoff_<date>/VERDICT.txt` |
+| **Hot end service** | After a hot end, silicone sock or toolhead change | `service.sh` (S4, S1, short S8) | ~25 min | One PASS or FAIL. A FAIL on S4 means refit the sock |
+| **Development** | Any probing change, or a hardware experiment | S8 before and after, plus whichever of S2, S3, S5, S6, S7, S10 and S11 the change touches | varies | Numbers to compare with the reference results below |
+
+The sign-off and service runs need the plate fitted, a clean nozzle and
+nobody touching the printer. They need no filament; the wipe works without
+it.
+
+### The PASS / FAIL limits
+
+They are bradawl's reference results with a margin. They are provisional
+until more units have run them; the sock-off run sets the S4 floor.
+
+| Check | Tool | FAIL when |
+|---|---|---|
+| Resting noise, fans off (S1) | `noise_report.py --verdict` | sd over 5k counts, or a 2-98 % spread over 40k |
+| Probing events (S8, S9) | `phase_report.py --verdict` | any ceiling or wrong-way abort, tolerance failure, no trigger, overload error, load cell fault, rejected baseline, or failed command |
+| Retried events (S8, S9) | `phase_report.py --verdict` | more than 2 in the run: wrong-way re-tares, early triggers, tolerance retries, overload retries, failed nozzle checks, re-meshes |
+| PROBE_ACCURACY (S8) | `phase_report.py --verdict` | sd 5 um or more, first sample left out |
+| Mesh drift (S8) | `phase_report.py --verdict` | the Z home point moves more than 0.04 mm during a mesh |
+| Friction after X/Y moves (S4) | `relax_report.py --verdict` | over 80k of drift seen after a 0.2 s settle, or over 60k left 500 ms after a move |
 
 ## Running a suite
 
 ```
-# on the PC, from this directory
-scp capture/*.py suites/*.sh root@<printer>:/home/lc-bench/
+# on the PC, from this directory: everything goes into one directory
+scp capture/*.py suites/*.sh analysis/*.py root@<printer>:/home/lc-bench/
 ssh root@<printer>
 cd /home/lc-bench
-nohup ./validate.sh > /dev/null 2>&1 &        # TAG=before ./validate.sh ...
-grep === validate_*.log                       # progress
+nohup ./signoff.sh > signoff_console.txt 2>&1 &   # or any one suite
+grep === signoff_*/validate.log                    # progress
 ```
 
 **Developer mode.** Turn it on (Settings, or `/home/printer_admin/systemd/klipper.env`
@@ -96,7 +124,9 @@ silicone sock, 100 Hz buzz filter unless stated otherwise.
   trigger, so an unfiltered probe fires in mid-air.
 
 - **Look for:** where the peaks sit on your unit. If the mode moves, so do
-  the bad speeds.
+  the bad speeds. Since 2026-12-01 every tap runs at 5 mm/s and the home's
+  search descends at 10 mm/s, the two clean speeds here; 15 mm/s (a quarter
+  step at 225 Hz) is not clean.
 
 ### S3 `probe_sweep.sh`: repeatability against speed and trigger (6 min)
 
@@ -179,9 +209,8 @@ silicone sock, 100 Hz buzz filter unless stated otherwise.
     smaller going up and shows about 20 um of hysteresis.
   - The first taps after each temperature step read 5-13 um high, then
     settle.
-- **Do not go above 135 C here** (ooze). Measuring growth from 135 C to
-  print temperature needs another method: a dial gauge, or first-layer
-  prints.
+- **Do not go above 135 C here** (ooze). S10 measures growth from 135 C to
+  print temperature, with a nozzle that cannot ooze.
 
 ### S7 `production_flow.sh`: PRINT_START's probing, repeated (15 min per run)
 
@@ -203,19 +232,19 @@ silicone sock, 100 Hz buzz filter unless stated otherwise.
   200 C soak they walked 1.4 mm in 32 touches. That is plastic being
   squashed on the nozzle: the contact onset z itself moves.
 
-### S8 `validate.sh`: regression battery (35 min)
+### S8 `validate.sh`: regression battery (35 min; `SHORT=1` 15 min)
 
 - **What it does:**
-  - Cold: 5 full G28s, PROBE_ACCURACY at 4 and 5 mm/s, 3 plain meshes and 3
-    fast meshes.
-  - Then, at 65 / 135 C, PRINT_START's probing 3 times.
+  - Cold: 5 full G28s, PROBE_ACCURACY at the configured speed and at
+    10 mm/s, 3 plain meshes and 3 fast meshes.
+  - Then, at 65 / 135 C, PRINT_START's probing 3 times, as PRINT_START runs
+    it: G28, the wipe, G28 Z with the nozzle check, and the mesh between two
+    taps at the Z home point (the mesh drift check).
+  - `SHORT=1` (the service tier): 3 G28s, one PROBE_ACCURACY, one plain and
+    one fast mesh, one hot cycle.
 - **How to use it:** run it before and after a change, for example
   `TAG=before` and `TAG=after`, and compare with `phase_report.py`.
-- **Pass:**
-  - Every event column is 0: no ceiling or wrong-way aborts, no early
-    triggers, no failed command.
-  - Tolerance retries are rare.
-  - PROBE_ACCURACY sd is under 5 um.
+- **Pass:** `phase_report.py --verdict` (the limits are in the tiers table).
 - **Bradawl, shipping code (100 Hz filter only):** all 6 fast meshes
   aborted on the ceiling; cold homes passed only on 16 wrong-way re-tares.
 - **Bradawl, the final branch:** every event column 0; fast meshes 6 of 6
@@ -236,6 +265,35 @@ silicone sock, 100 Hz buzz filter unless stated otherwise.
     ~40 mm above the bed and the home failed.
   - With them: 3 of 3 cold, 3 of 3 hot, no retries.
 
+### S10 `thermal_comp.sh`: hot end growth to print temperature (50 min)
+
+- **Needs a nozzle that cannot ooze:** a clean, unused nozzle, or the
+  filament unloaded and the nozzle wiped. The suite refuses to start without
+  `CLEAN=1`.
+- **What it does:** soaks the bed at 65 C for 10 min, homes Z once at
+  135 C, then probes the Z home point 5 times after a 3 min soak at 135,
+  170, 200, 230 and 260 C going up, and 230, 200, 170 and 135 C coming down,
+  with no re-home.
+- **Analysis:** `thermal_fit.py thermal_comp.log klippy_part.log` prints each
+  temperature's Z against 135 C and the rising slope in um per C. That slope
+  is PRINT_START's `variable_hotend_growth_um_per_c`.
+- **Bradawl, to 135 C only (S6):** 0.16-0.17 um per C on the way up, which is
+  what PRINT_START uses until S10 has run (+13 um for PLA at 210 C, +21 um at
+  260 C).
+
+### S11 `post_wipe.sh`: how the nozzle's height settles after the wipe (15 min)
+
+- **What it does:** at 65 / 135 C, three cycles of G28, the wipe and G28 Z,
+  each followed by a tap at the Z home point every 10 s for 150 s.
+- **Analysis:** `phase_report.py post_wipe.log klippy_part.log --values`. Each
+  `settle_<n>` phase lists its taps in order: the drift curve.
+- **Bradawl, sock on:** the Z home point read ~50 um low a minute after G28
+  Z, and two meshes 22 s apart differed by 20-50 um. PRINT_START's mesh drift
+  check catches this case.
+- **Sock off:** if the curve stays, it is thermal (the hot end cooling from
+  the 200 C wipe). If it flattens, it was the sock's friction after the
+  wipe's scrubbing.
+
 ## Failure signatures
 
 | What you see | What it is | Suite |
@@ -248,4 +306,8 @@ silicone sock, 100 Hz buzz filter unless stated otherwise.
 | Zero jumps with the direction of the last move | Friction in the hot end mount or the sock | S5 |
 | One touch reads 10-25 um deep, then the rest agree | First-touch effect after a move or a temperature step | S3, S6, S7 |
 | Resting noise far above 15k p-p | A fan, or a loose part | S1 |
-| The cell sits at -8388608 | ADC rail: wiring, or the hot end jammed hard against the cell | any (the zero log shows it) |
+| "Load cell fault ... (load_cell_fault)"; the printer refuses to print or home Z | A zero at rest at the ADC's rail (-8388608 or +8388607): a broken cell, bridge or cable. Latched until `LOAD_CELL_FAULT_RESET` | any (the zero log shows it) |
+| "went past the load cell's safe range ... (load_cell_overload)" | Two overload stops in a row: something pressing on the nozzle, a crash, or a probe too fast for the spring | S3 |
+| "nozzle check FAILED" in klippy.log, and PRINT_START wipes twice | The confirm taps after the wipe disagreed: plastic on the nozzle | S7, S8 |
+| "meshing once more" in the console | The Z home point moved more than 0.04 mm during the mesh: the hot end still settling after the wipe | S8, S11 |
+| The first touch of a home lands lower and the home fails on a soft-spring unit with the buzz filter on | The raw range wins the race against the filter's delay: turn the buzz filter off for that printer | S3 |
