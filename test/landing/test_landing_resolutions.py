@@ -227,7 +227,8 @@ class B1PrintStartGate(_M1TestCase):
         sets = [l for l in lines if l.startswith('SET_GCODE_OFFSET')]
         # 2026-12-01: plus the hot end's growth from the probing to the
         # print temperature (thermal Z), computed from the live offset
-        self.assertEqual(sets, ['SET_GCODE_OFFSET Z={zoff + growth}'])
+        self.assertEqual(
+            sets, ["SET_GCODE_OFFSET Z={'%.4f' % (zoff + growth)}"])
 
     def test_live_offset_wins_over_a_different_saved_one(self):
         self.status['z_offset'] = 0.35
