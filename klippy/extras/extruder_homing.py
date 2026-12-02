@@ -206,10 +206,16 @@ class ExtruderHoming:
         return movetime + accel_t + cruise_t + accel_t
 
     def _do_homing_move(self, distance, speed, accel, stop_on_endstop,
-                        blank=0.):
+                        blank=0., mcu_endstop=None, endstop_name=None):
+        # mcu_endstop: another endstop than this section's own, such as the
+        # load cell's trigger for FILAMENT_GRAB (filament_grab.py).  BLANK
+        # only applies to this section's endstop.
+        if mcu_endstop is not None:
+            blank = 0.
         self.homing_accel = accel
         pos = [self.commanded_pos + distance, 0., 0., 0.]
-        endstops = [(self.mcu_endstop, self.query_name)]
+        endstops = [(mcu_endstop or self.mcu_endstop,
+                     endstop_name or self.query_name)]
         hmove = homing_mod.HomingMove(self.printer, endstops, self)
         # BLANK: the endstop is not watched until the move has covered that
         # many mm. The move starts HOMING_START_DELAY after the endstop is
@@ -236,6 +242,18 @@ class ExtruderHoming:
             if delay:
                 del self.mcu_endstop.home_start
         return self.commanded_pos
+
+    # A plain move inside a manual session (no endstop), waited out before
+    # it returns so _end_manual_session cannot wipe steps not yet made.
+    # FILAMENT_GRAB's back-off.  A G1 E move would be refused by
+    # min_extrude_temp with the hot end cold.
+    def plain_move(self, distance, speed, accel):
+        self.sync_print_time()
+        self.next_cmd_time = self._submit_move(
+            self.next_cmd_time, self.commanded_pos + distance, speed, accel)
+        self.motion_queuing.note_mcu_movequeue_activity(self.next_cmd_time)
+        self.sync_print_time()
+        self.printer.lookup_object('toolhead').wait_moves()
 
     cmd_EXTRUDER_HOMING_MOVE_help = (
         "Run a bounded extruder move and stop early on an endstop/stall")

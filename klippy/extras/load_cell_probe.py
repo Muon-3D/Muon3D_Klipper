@@ -440,7 +440,16 @@ class LoadCellProbeConfigHelper:
                    default_name))
         return value
 
+    # FILAMENT_GRAB (filament_grab.py) arms the trigger with its own count
+    # for the length of one grab; it never applies to a tap.
+    _trigger_override = None
+
+    def set_trigger_override(self, counts):
+        self._trigger_override = counts
+
     def get_trigger_counts(self, gcmd=None):
+        if self._trigger_override:
+            return self._trigger_override
         if gcmd is not None:
             raw = gcmd.get('TRIGGER_COUNTS', None)
             if raw is not None and raw.strip() not in ('', '0'):
@@ -1610,6 +1619,35 @@ class LoadCellProbingMove:
     def get_load_cell(self):
         return self._load_cell
 
+    # FILAMENT_GRAB (filament_grab.py, Harry, bradawl 2026-12-02).  The
+    # extruder rams the filament into the end of its path and the toolhead
+    # reads that as a press, like a tap: -1.1M to -1.5M counts on bradawl
+    # against +-0.22M for everything else in the grab.  So the tap's own MCU
+    # trigger stops the extruder.  This zeroes the cell and arms the trigger
+    # at trigger_counts for one move that is not a Z descent; the caller
+    # points the trigger at the extruder stepper (grab_steppers) and runs
+    # the move.  It returns the zero.
+    def arm_for_grab(self, trigger_counts):
+        self._check_fault()
+        tare, tare_time = self._measure_tare(None)
+        self._config_helper.set_trigger_override(int(trigger_counts))
+        try:
+            self._apply_tare(tare, None, tare_time)
+        finally:
+            self._config_helper.set_trigger_override(None)
+        return tare
+
+    # After a grab the last zero is the one taken before the ram, under a
+    # different load from the next tap's.  MCUTARE must not reuse it.
+    def forget_zero(self):
+        self._approx_tare = None
+
+    def get_mcu_trigger_analog(self):
+        return self._mcu_trigger_analog
+
+    def get_press_direction(self):
+        return self._config_helper.get_press_direction()
+
     def get_status(self, eventtime):
         trig_time = self._mcu_trigger_analog.get_last_trigger_time()
         status = {
@@ -1939,6 +1977,10 @@ class LoadCellPrinterProbe:
             return int(helper.get_press_direction())
         except Exception:
             return None
+
+    # filament_grab.py drives the probe's trigger through this
+    def get_probing_move(self):
+        return self._load_cell_probing_move
 
     def get_status(self, eventtime):
         status = self._cmd_helper.get_status(eventtime)
