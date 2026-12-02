@@ -79,6 +79,17 @@ class TestMissing(unittest.TestCase):
         self.assertEqual(missing('print', cond(hotend='failed')),
                          ['hotend_failed'])
 
+    def test_a_load_cell_fault_refuses_a_print_and_a_z_home(self):
+        # load_cell_probe latched the ADC at its rail at rest (2026-12-01)
+        c = cond(load_cell_fault=True)
+        self.assertEqual(missing('print', c), ['load_cell_fault'])
+        self.assertEqual(missing('home_z', c), ['load_cell_fault'])
+        # resume probes nothing, and an X/Y home does not touch the cell
+        self.assertEqual(missing('resume', c), [])
+        self.assertEqual(missing('home_xy', c), [])
+        self.assertIn('load_cell_fault', m1_machine.REFUSE)
+        self.assertIn('support', m1_machine.REASONS['load_cell_fault'])
+
     def test_resume_takes_either_hotend_type(self):
         # Harry, 2026-11-04: nobody changes a hot end mid-print, and
         # muon_hotend re-detects the type itself. No same-type check.
@@ -352,6 +363,9 @@ class Machine:
         self.pr = type('PR', (), {'is_paused': False})()
         self.idle = Status(state='Idle')
         self.heaters = FakeHeaters()
+        self.lc_fault = None
+        self.lcp = type('LCP', (), {})()
+        self.lcp.get_load_cell_fault = lambda: self.lc_fault
         for name, obj in (
                 ('z_power', self.zp), ('bed_removal_detector', self.detector),
                 ('mcu toolhead', self.mcu), ('muon_hotend extruder',
@@ -360,6 +374,7 @@ class Machine:
                  self.filament), ('hotend_fan_latch', self.latch),
                 ('print_stats', self.ps), ('pause_resume', self.pr),
                 ('idle_timeout', self.idle), ('heaters', self.heaters),
+                ('load_cell_probe', self.lcp),
                 ('gcode_macro LED_WARNING', object())):
             p.objects[name] = obj
         self.m1 = m1_machine.M1Machine(FakeConfig(p, cfg))
@@ -1137,6 +1152,18 @@ class TestToolheadRemovedIsNotABedFault(unittest.TestCase):
         self.assertEqual(st['missing']['print'], ['toolhead_disconnected'])
         self.assertEqual(m.prompts(), [])
 
+    def test_a_latched_load_cell_fault_is_a_fault(self):
+        m = Machine()
+        self.assertEqual(m.m1.faults(m.m1.conditions(0)), [])
+        m.lc_fault = "the load cell reads -8388000 counts at rest"
+        c = m.m1.conditions(0)
+        self.assertEqual(m.m1.faults(c), ['load_cell_fault'])
+        st = m.m1.get_status(0)
+        self.assertIn('load_cell_fault', st['missing']['print'])
+        self.assertIn('load_cell_fault', st['missing']['home_z'])
+        m.lc_fault = None
+        self.assertEqual(m.m1.faults(m.m1.conditions(0)), [])
+
     def test_a_real_bed_fault_is_unchanged(self):
         m = Machine()
         m.zp.status.update(state='fault', reason=z_power.DROPPED_REASON)
@@ -1223,7 +1250,8 @@ class TestStatus(unittest.TestCase):
                      'toolhead_disconnected', 'hotend_detecting',
                      'hotend_failed', 'filament_absent',
                      'bed_power_starting', 'bed_power_inhibited',
-                     'bed_power_fault', 'fan_fault', 'plate_not_cleared'):
+                     'bed_power_fault', 'fan_fault', 'plate_not_cleared',
+                     'load_cell_fault'):
             self.assertIn(code, m1_machine.REASONS)
 
 

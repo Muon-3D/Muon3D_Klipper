@@ -67,6 +67,9 @@ REASONS = {
     'toolhead_disconnected': "Connect the toolhead",
     'hotend_detecting': "Detecting the hot end",
     'hotend_failed': "The hot end sensor is faulty (see MUON_HOTEND_STATUS)",
+    'load_cell_fault': "The load cell reads at the limit of its range: it"
+                       " or its cable may be damaged. Contact Muon3D"
+                       " support (see LOAD_CELL_FAULT_RESET)",
     'filament_absent': "Load filament: insert it into the toolhead",
     'filament_not_grabbed': "Filament not grabbed: pull it out and insert"
                             " it again",
@@ -86,7 +89,7 @@ GATE_GRAB_MACRO = '_GATE_FILAMENT_GRAB'
 # Missing items that need a person to acknowledge with a gcode command.
 # A gate cannot wait for them (see THE GCODE LOCK), so it refuses at once.
 REFUSE = ('bed_power_fault', 'bed_power_inhibited', 'fan_fault',
-          'hotend_failed')
+          'hotend_failed', 'load_cell_fault')
 
 # What a heater wait stops for (MACHINE_HEAT_WAIT): the bed needs its plate and
 # the column it is powered through, the hot end its toolhead.
@@ -98,10 +101,10 @@ HEAT_STOPS = {
 # What each action needs (audit 4.3). Each entry names a check below.
 REQUIRES = {
     'print': ('column_locked', 'plate', 'toolhead', 'hotend', 'filament',
-              'bed_power', 'fan', 'plate_cleared'),
+              'bed_power', 'fan', 'plate_cleared', 'load_cell'),
     'resume': ('column_locked', 'plate', 'toolhead', 'hotend',
                'filament', 'bed_power', 'fan'),
-    'home_z': ('column_locked', 'plate', 'toolhead'),
+    'home_z': ('column_locked', 'plate', 'toolhead', 'load_cell'),
     'home_xy': ('column_fitted', 'toolhead'),
 }
 
@@ -188,6 +191,11 @@ def missing(action, c):
         elif check == 'plate_cleared':
             if not c.get('plate_cleared', True):
                 out.append('plate_not_cleared')
+        elif check == 'load_cell':
+            # load_cell_probe latched a reading no load can make (the ADC
+            # at its rail at rest): Z homes and meshes on that cell.
+            if c.get('load_cell_fault'):
+                out.append('load_cell_fault')
     return sorted(set(out), key=ORDER.index)
 
 
@@ -276,6 +284,7 @@ class M1Machine:
         self.print_stats = self.pause_resume = self.idle_timeout = None
         self.z_power = self.bed_detector = self.toolhead_mcu = None
         self.hotend = self.filament = self.fan_latch = None
+        self.load_cell_probe = None
         self.fan_modes = self.heaters = self.start_mark = None
         # Tracked state
         self.last_ps_state = None
@@ -336,6 +345,7 @@ class M1Machine:
         self.filament = lo('filament_switch_sensor '
                            + self.filament_sensor_name, None)
         self.fan_latch = lo('hotend_fan_latch', None)
+        self.load_cell_probe = lo('load_cell_probe', None)
         self.fan_modes = lo('fan_modes', None)
         self.heaters = lo('heaters', None)
         self.start_mark = lo('gcode_macro _PRINT_START_MARK', None)
@@ -418,6 +428,8 @@ class M1Machine:
                               and getattr(self.fan_latch, 'latched', False))
         c['plate_cleared'] = (self.plate_cleared
                               or not self.require_plate_cleared)
+        fault = getattr(self.load_cell_probe, 'get_load_cell_fault', None)
+        c['load_cell_fault'] = bool(fault is not None and fault())
         return c
 
     def faults(self, c):
@@ -434,6 +446,8 @@ class M1Machine:
             out.append('toolhead_disconnected')
         if c.get('hotend') == 'failed':
             out.append('hotend_failed')
+        if c.get('load_cell_fault'):
+            out.append('load_cell_fault')
         return out
 
     def _preparing(self):

@@ -26,6 +26,9 @@ from test_m1_purge_line import RECORDED  # noqa: E402
 import gcode  # noqa: E402
 
 START = 'PRINT_START BED=65 EXTRUDER=215 MATERIAL=PLA'
+# Thermal Z: the hand-over adds hotend_growth_um_per_c (0.17) for each C from
+# the anti-ooze temperature (130 C stop, 135 in this harness) to EXTRUDER=215,
+# 0.0136 mm here, on top of the probe's live offset.
 WANT = ("Saved Z offset -5.000 mm is outside the safe range +-2 mm. "
         "Recalibrate Z (PROBE_CALIBRATE or the panel's Z calibration) "
         "before printing.")
@@ -68,7 +71,7 @@ class PrintStartZOffset(_M1TestCase):
         self.status['z_offset'] = 0.35
         self.m1.timeline.clear()
         self.m1.run(START)
-        self.assertEqual(self.offsets(), ['SET_GCODE_OFFSET Z=0.35'])
+        self.assertEqual(self.offsets(), ['SET_GCODE_OFFSET Z=0.3636'])
 
     def test_invalid_offset_refuses_even_in_dev_mode(self):
         # There is no guard here at all (dev mode): the macro is the check.
@@ -88,7 +91,7 @@ class PrintStartZOffset(_M1TestCase):
         self.invalid()
         self.m1.timeline.clear()
         self.m1.run(START + ' IGNORE_Z_OFFSET=1')
-        self.assertEqual(self.offsets(), ['SET_GCODE_OFFSET Z=0.0'])
+        self.assertEqual(self.offsets(), ['SET_GCODE_OFFSET Z=0.0136'])
         self.assertNotIn('-5', ' '.join(self.offsets()))
 
     def test_override_must_be_explicit(self):
@@ -107,7 +110,7 @@ class PrintStartZOffset(_M1TestCase):
                             'z_offset_saved': None})
         self.m1.timeline.clear()
         self.m1.run(START)
-        self.assertEqual(self.offsets(), ['SET_GCODE_OFFSET Z=0.4'])
+        self.assertEqual(self.offsets(), ['SET_GCODE_OFFSET Z=0.4136'])
 
 
 if __name__ == '__main__':

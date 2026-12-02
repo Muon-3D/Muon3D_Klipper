@@ -223,7 +223,9 @@ $PYTHON test/landing/test_abort_mid_print_start.py
 # SIM_STALL_AT (a batch-only seam in AXIS_PROTECTED_MOVE) does nothing
 # unless klippy was started with -i, which no printer does.
 $PYTHON test/landing/test_sim_stall_seam.py
+$PYTHON test/landing/test_protected_move_beyond.py
 $PYTHON test/load_cell_home_z/test_load_cell_home_z.py
+$PYTHON test/trigger_analog/test_reconnect_resend.py
 finish_test probe_guards "Test load cell probe and homing guards"
 
 # MUON: tests the M1 print-start stack added but never ran in CI.
@@ -318,6 +320,11 @@ start_test real_config "Test klippy starts on the shipped M1 configs"
 $PYTHON scripts/test_real_config.py --selftest -d ${DICTDIR} core/M1 core/M1-B0
 $PYTHON scripts/test_real_config.py -d ${DICTDIR} core/M1 core/M1-B0
 finish_test real_config "Test klippy starts on the shipped M1 configs"
+
+# MUON (KAN-7031): heatsink fan at 100% while printing, restored after.
+start_test heatsink_print_floor "Test heatsink fan print floor"
+$PYTHON test/temperature_fan/test_heatsink_print_floor.py
+finish_test heatsink_print_floor "Test heatsink fan print floor"
 
 # MUON: cancelling a print while PRINT_START runs. Real reactor, gcode and
 # virtual_sdcard, no MCU: the batch-mode .test files above cannot send a

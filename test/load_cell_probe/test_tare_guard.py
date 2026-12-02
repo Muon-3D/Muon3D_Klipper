@@ -488,11 +488,15 @@ def test_per_printer_triggers_and_core_defaults(mod):
                 default_mesh_trigger_counts=200000, default_mesh_settle=0.05)
     h = make_helper(mod, BOX_REF, **core)
     assert h.get_trigger_counts() == 120000
-    assert h.get_mesh_trigger() == (200000, 0.05)
+    # one trigger for every tap (2026-12-01): the mesh taps on the home's
+    # trigger, whatever mesh_trigger_counts says
+    assert h.get_mesh_trigger() == (120000, 0.05)
+    assert h.get_saved_mesh_trigger() == 200000
     h = make_helper(mod, BOX_REF, trigger_counts=150000,
                     mesh_trigger_counts=180000, mesh_settle=0.1, **core)
     assert h.get_trigger_counts() == 150000
-    assert h.get_mesh_trigger() == (180000, 0.1)
+    assert h.get_mesh_trigger() == (150000, 0.1)
+    assert h.get_saved_mesh_trigger() == 180000
     # nothing set anywhere: no fixed trigger, mesh values not passed
     h = make_helper(mod, BOX_REF)
     assert h.get_trigger_counts() is None
@@ -535,7 +539,8 @@ def test_trigger_bounds(mod):
             (dict(mesh_trigger_counts=100000), 100000),
             (dict(mesh_trigger_counts=400000), 400000)):
         h = make_helper(mod, BOX_REF, **opts)
-        assert h.get_mesh_trigger()[0] == want
+        # still read and bounded, so a saved value keeps the file valid
+        assert h.get_saved_mesh_trigger() == want
     h = make_helper(mod, BOX_REF, mesh_settle=0.2)
     assert h.get_mesh_trigger()[1] == 0.2
     # out of range is a config error that names calibration.cfg
@@ -554,7 +559,7 @@ def test_trigger_bounds(mod):
     h = make_helper(mod, BOX_REF, trigger_counts=0, mesh_trigger_counts=0,
                     trigger_percent=10, **core)
     assert h.get_trigger_counts() == 120000
-    assert h.get_mesh_trigger() == (200000, 0.05)
+    assert h.get_mesh_trigger() == (120000, 0.05)
     print('ok  trigger bounds: in range accepted, out of range refused, '
           '0 is the core default')
 
