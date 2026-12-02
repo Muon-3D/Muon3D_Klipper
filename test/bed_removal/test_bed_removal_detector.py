@@ -462,5 +462,36 @@ class DecisionIsLatchedPerRemoval(unittest.TestCase):
         self.assertTrue(self.m.status()['removedWhilePrinting'])
 
 
+
+class PlatePullEarlyInPrintStart(unittest.TestCase):
+    """2026-12-02: early in PRINT_START the print start itself waits for the
+    plate, heats again and homes Z again, so the detector does not pause."""
+
+    def machine(self, recoverable):
+        m = Machine()
+        m.printer.objects['m1_machine'] = type('M1', (), {
+            'plate_pull_recoverable': lambda self: recoverable})()
+        m.start_file()
+        return m
+
+    def test_no_pause_while_print_start_can_put_it_right(self):
+        m = self.machine(True)
+        m.pull_plate()
+        self.assertEqual(m.pause_resume.pauses_sent, 0)
+        st = m.status()
+        self.assertTrue(st['removedDuringStart'])
+        self.assertFalse(st['removedWhilePrinting'])
+        # the safety actions stand: heater off, flag up, BED_REMOVED run
+        self.assertEqual(m.bed.heater.target, 0.)
+        self.assertTrue(st['bedRemoved'])
+        self.assertEqual(m.gcode.scripts, ['BED_REMOVED'])
+
+    def test_later_in_the_print_it_still_pauses(self):
+        m = self.machine(False)
+        m.pull_plate()
+        self.assertEqual(m.pause_resume.pauses_sent, 1)
+        self.assertFalse(m.status()['removedDuringStart'])
+        self.assertTrue(m.status()['removedWhilePrinting'])
+
 if __name__ == '__main__':
     unittest.main()

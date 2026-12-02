@@ -109,6 +109,16 @@ REQUIRES = {
     'home_xy': ('column_fitted', 'toolhead'),
 }
 
+# PRINT_START phases (the last _PRINT_START_MARK) in which a plate pull is
+# put right by the print start itself rather than ending it: nothing has
+# been probed against the plate yet except the Z home, which the bed wait
+# (MACHINE_HEAT_WAIT REHOME=) does again once the plate is back. From the
+# mesh on, a pull pauses the print as before (Harry, 2026-12-02).
+PLATE_PULL_RECOVERABLE = ('start', 'home', 'wipe', 'home_z', 'resonance',
+                          'save_config')
+# What a plate pull in those phases waits for before the start carries on.
+PLATE_BACK_ITEMS = ('column_', 'plate_', 'bed_power_')
+
 # Pause reasons this module shows the prompt for. The others have their
 # own flow: 'user' needs none, 'filament_out' and 'fan_fault' keep the
 # prompts filament.cfg and fan.cfg already show.
@@ -440,6 +450,20 @@ class M1Machine:
         if self.start_mark is None:
             return False
         return bool(getattr(self.start_mark, 'variables', {}).get('phase'))
+
+    def plate_pull_recoverable(self):
+        """bed_removal_detector: whether a plate pull now is PRINT_START's
+        to put right (no pause), see PLATE_PULL_RECOVERABLE."""
+        if self.start_mark is None:
+            return False
+        phase = getattr(self.start_mark, 'variables', {}).get('phase')
+        return phase in PLATE_PULL_RECOVERABLE
+
+    def _z_known(self, eventtime):
+        guard = self.printer.lookup_object('contact_guard', None)
+        if guard is None:
+            return True
+        return bool(self._status_of(guard, eventtime).get('z_known', True))
 
     def _moving(self, eventtime):
         if self.idle_timeout is None:
@@ -815,10 +839,24 @@ class M1Machine:
         if self.batch:
             return
         timeout = gcmd.get_float('TIMEOUT', self.heat_timeout, minval=0.)
+        # REHOME=<macro>: a plate pull during the wait is waited out, not an
+        # error. Once the plate is back the target is put back and the macro
+        # homes Z again (the plate height went with the plate). PRINT_START's
+        # first bed wait uses it, together with bed_removal_detector not
+        # pausing in PLATE_PULL_RECOVERABLE.
+        rehome = gcmd.get('REHOME', '')
         check_abort = getattr(self.gcode, 'check_abort', None)
         start = eventtime = self.reactor.monotonic()
+        want = heater.get_temp(eventtime)[1]
         while not self.printer.is_shutdown():
             temp, target = heater.get_temp(eventtime)
+            if rehome and want >= minimum:
+                c = self.conditions(eventtime)
+                if (c.get('plate') in ('absent', 'unknown')
+                        or not self._z_known(eventtime)):
+                    self._plate_back(gcmd, name, heater, want, rehome)
+                    start = eventtime = self.reactor.monotonic()
+                    continue
             if temp >= minimum:
                 return
             if timeout and eventtime - start >= timeout:
@@ -843,6 +881,53 @@ class M1Machine:
             gcmd.respond_raw("%s: %.1f / %.1f" % (name, temp, target))
             eventtime = self.reactor.pause(eventtime + 1.)
         raise gcmd.error("Shutdown while waiting for %s" % (name,))
+
+    def _plate_back(self, gcmd, name, heater, want, rehome):
+        # The plate came off during a REHOME= heat wait: wait for it (and the
+        # column and bed power it needs) to be back and settled, heat again,
+        # home Z again.
+        gcmd.respond_info("Build plate removed: fit it again and the print"
+                          " start carries on (Z is homed again first)")
+        self._run_led('LED_WARNING')
+        check_abort = getattr(self.gcode, 'check_abort', None)
+        start = eventtime = self.reactor.monotonic()
+        met_since = None
+        shown = None
+        while True:
+            if self.printer.is_shutdown():
+                raise gcmd.error("Shutdown while waiting for the plate")
+            if check_abort is not None:
+                check_abort()
+            c = self.conditions(eventtime)
+            miss = [m for m in missing('resume', c)
+                    if m.startswith(PLATE_BACK_ITEMS)]
+            if miss != shown and miss:
+                gcmd.respond_info("Waiting for: %s"
+                                  % ("; ".join(checklist_lines(miss)),))
+            shown = miss
+            if miss:
+                met_since = None
+            elif met_since is None:
+                met_since = eventtime
+            elif eventtime - met_since >= self.settle_time:
+                break
+            if self.gate_timeout and eventtime - start >= self.gate_timeout:
+                raise gcmd.error(
+                    "The build plate was not refitted within %s"
+                    % (_duration(self.gate_timeout),))
+            eventtime = self.reactor.pause(eventtime + self.poll_time)
+        if self.heaters is not None:
+            self.heaters.set_temperature(heater, want)
+        gcmd.respond_info("Plate back: %s to %.0f C again, homing Z again"
+                          % (name, want))
+        self.gcode.run_script_from_command(rehome)
+        if not self._z_known(self.reactor.monotonic()):
+            # Homing again did not give a height: do not wait (and home)
+            # round and round
+            raise gcmd.error("Z was homed again after the plate was"
+                             " refitted, but its height is still not"
+                             " known")
+        self._run_led('LED_SETUP_PROGRESS')
 
     cmd_MACHINE_PAUSED_help = (
         "(PAUSE) record a new pause, its REASON and the part-fan speed FAN"

@@ -919,6 +919,79 @@ class TestHeatWait(unittest.TestCase):
         with self.assertRaises(CommandError):
             m.run('MACHINE_HEAT_WAIT', HEATER='heater_bed', MINIMUM=59)
 
+    def pull_during_rehome_wait(self, refit_at=30.):
+        """PRINT_START's first bed wait (REHOME=): the plate comes off at
+        5 s, which zeroes the bed (the detector), and goes back at refit_at."""
+        m = Machine(settle_time=3.)
+        bed = m.heaters.heaters['heater_bed']
+        bed.target = 60.
+        m.reactor.schedule(5., lambda: (
+            setattr(m.detector, 'present', False),
+            setattr(bed, 'target', 0.)))
+        if refit_at is not None:
+            m.reactor.schedule(refit_at, lambda: setattr(
+                m.detector, 'present', True))
+        return m, bed
+
+    def test_plate_pull_in_print_start_is_waited_out(self):
+        # bradawl, 2026-12-02: the plate came off in PRINT_START's bed wait
+        # and the print ended ("heater_bed was turned off while waiting")
+        m, bed = self.pull_during_rehome_wait()
+
+        def hot():
+            # Only gets hot once the target is back
+            if bed.target >= 60.:
+                bed.temp = 60.
+            else:
+                m.reactor.schedule(1., hot)
+        m.reactor.schedule(40., hot)
+        t0 = m.reactor.now
+        m.run('MACHINE_HEAT_WAIT', HEATER='heater_bed', MINIMUM=59,
+              REHOME='_PRINT_START_REHOME_Z')
+        self.assertEqual(bed.target, 60.)
+        self.assertIn('_PRINT_START_REHOME_Z', m.gcode.scripts)
+        # back on at 30 s, settled for 3 s, before Z was homed again
+        self.assertGreaterEqual(m.reactor.now - t0, 40.)
+        text = "\n".join(m.gcode.out)
+        self.assertIn('Build plate removed: fit it again', text)
+        self.assertIn('Plate back: heater_bed to 60 C again', text)
+
+    def test_plate_not_refitted_ends_it_after_the_gate_timeout(self):
+        m, bed = self.pull_during_rehome_wait(refit_at=None)
+        with self.assertRaises(CommandError) as e:
+            m.run('MACHINE_HEAT_WAIT', HEATER='heater_bed', MINIMUM=59,
+                  REHOME='_PRINT_START_REHOME_Z')
+        self.assertIn('not refitted within', str(e.exception))
+        self.assertNotIn('_PRINT_START_REHOME_Z', m.gcode.scripts)
+
+    def test_a_rehome_that_leaves_z_unknown_is_an_error(self):
+        # Never round and round: homing again must give a height
+        m, bed = self.pull_during_rehome_wait()
+        guard = Status(z_known=False)
+        m.printer.objects['contact_guard'] = guard
+        m.reactor.schedule(4., lambda: None)
+        guard.status['z_known'] = True
+        m.reactor.schedule(5., lambda: guard.status.update(z_known=False))
+        with self.assertRaises(CommandError) as e:
+            m.run('MACHINE_HEAT_WAIT', HEATER='heater_bed', MINIMUM=59,
+                  REHOME='_PRINT_START_REHOME_Z')
+        self.assertIn('height is still not known', str(e.exception))
+        self.assertEqual(m.gcode.scripts.count('_PRINT_START_REHOME_Z'), 1)
+
+    def test_without_rehome_a_pull_still_ends_the_wait(self):
+        m, bed = self.pull_during_rehome_wait()
+        with self.assertRaises(CommandError):
+            m.run('MACHINE_HEAT_WAIT', HEATER='heater_bed', MINIMUM=59)
+
+    def test_which_print_start_phases_put_a_pull_right(self):
+        m = Machine()
+        for phase, ok in (('', False), ('start', True), ('home_z', True),
+                          ('save_config', True), ('bed_wait', False),
+                          ('mesh', False), ('dock', False)):
+            m.m1.start_mark = type('Mark', (), {'variables': {
+                'phase': phase}})()
+            self.assertEqual(m.m1.plate_pull_recoverable(), ok, phase)
+
     def test_toolhead_pulled_ends_the_hotend_wait(self):
         m = Machine()
         he = m.heaters.heaters['extruder']
