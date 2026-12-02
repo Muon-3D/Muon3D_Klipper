@@ -36,6 +36,12 @@
 #   2. Back off back_off mm, so the filament is not left jammed against the
 #      end and the next tap's zero is not taken under that load.
 #
+# The speed sets how hard it hits: the trigger fires at 0.5M but the press
+# overshoots while the move stops, to 2.0M-2.8M at 30 mm/s and 1.3M-1.5M at
+# 15 mm/s.  After a 30 mm/s ram the tip wedges in the cold nozzle and the
+# gears slip on it when they back off (0.4M-0.6M left); after a 15 mm/s
+# ram a 2 mm back-off leaves under 0.1M.  Hence 15 mm/s and 2 mm.
+#
 # The result is in the status (result: grabbed / no_contact / unconfirmed /
 # error) with the contact distance.  The contact distance is information, not
 # a pass mark: a cut filament stops after 12-15 mm, but the first load of an
@@ -82,7 +88,7 @@ class FilamentGrab:
         self.printer = config.get_printer()
         self.homing_name = config.get('extruder_homing')
         self.distance = config.getfloat('distance', 75., above=0.)
-        self.speed = config.getfloat('speed', 30., above=0.)
+        self.speed = config.getfloat('speed', 15., above=0.)
         self.accel = config.getfloat('accel', 200., minval=0.)
         self.current = config.getfloat('current', 0.4, above=0.)
         self.trigger_counts = config.getint('trigger_counts', 500000,
@@ -91,7 +97,7 @@ class FilamentGrab:
                                             maxval=2.)
         self.confirm_counts = config.getint('confirm_counts', 300000,
                                             minval=0)
-        self.back_off = config.getfloat('back_off', 1.5, minval=0.,
+        self.back_off = config.getfloat('back_off', 2., minval=0.,
                                         maxval=10.)
         self.back_off_speed = config.getfloat('back_off_speed', 10.,
                                               above=0.)
@@ -154,8 +160,11 @@ class FilamentGrab:
         return int((counts[len(counts) // 2] - tare) * press_dir)
 
     # --- the grab --------------------------------------------------------
-    def grab(self, distance, speed, accel, trigger_counts, respond):
+    def grab(self, distance, speed, accel, trigger_counts, respond,
+             back_off=None):
         """Run one grab.  Returns the status dict."""
+        if back_off is None:
+            back_off = self.back_off
         st = self._new_status()
         eh = self.homing
         step = eh.stepper.get_step_dist()
@@ -193,8 +202,8 @@ class FilamentGrab:
                 respond("Filament grab: the press at %.1f mm did not hold"
                         " (%d counts), zeroing again and going on"
                         % (st['contact_mm'], held))
-            if st['result'] == 'grabbed' and self.back_off > 0.:
-                eh.plain_move(-self.back_off, self.back_off_speed, accel)
+            if st['result'] == 'grabbed' and back_off > 0.:
+                eh.plain_move(-back_off, self.back_off_speed, accel)
                 st['after_counts'] = self._press(tare, 0.2)
         except self.printer.command_error as e:
             st['result'] = 'error'
@@ -220,6 +229,8 @@ class FilamentGrab:
         current = gcmd.get_float('CURRENT', self.current, above=0.)
         trigger = gcmd.get_int('TRIGGER_COUNTS', self.trigger_counts,
                                minval=100000)
+        back_off = gcmd.get_float('BACK_OFF', self.back_off, minval=0.,
+                                  maxval=10.)
         tmc = self._tmc()
         run_current = None
         if tmc is not None:
@@ -228,7 +239,7 @@ class FilamentGrab:
         self._set_current(current)
         try:
             st = self.grab(distance, speed, accel, trigger,
-                           gcmd.respond_info)
+                           gcmd.respond_info, back_off)
         except self.printer.command_error as e:
             # A grab that fails (a load cell fault, an overload stop) is a
             # result, not an abort: the insert flow then shows its "not
@@ -245,7 +256,7 @@ class FilamentGrab:
                 "Filament grabbed: contact at %.1f mm (press %d, held %d,"
                 " %d after a %.1f mm back-off)"
                 % (st['contact_mm'], st['press_counts'], st['held_counts'],
-                   st['after_counts'], self.back_off))
+                   st['after_counts'], back_off))
         elif st['result'] == 'no_contact':
             gcmd.respond_info("Filament not grabbed: no contact in %.1f mm"
                               % (st['moved_mm'],))

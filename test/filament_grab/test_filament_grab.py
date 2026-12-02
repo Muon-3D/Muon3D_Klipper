@@ -192,7 +192,7 @@ def test_grabbed():
     assert g.probing_move.forgot == 1
     assert not g.homing.session_open
     assert g.status is st
-    print("ok  a press that holds is grabbed at 14.2 mm, then backs off 1.5")
+    print("ok  a press that holds is grabbed at 14.2 mm, then backs off")
 
 
 def test_no_contact():
