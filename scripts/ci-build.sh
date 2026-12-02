@@ -215,6 +215,8 @@ $PYTHON test/load_cell_probe/test_hot_load_cell.py
 # One descent, one tare, a fixed trigger (2026-11-24, otter).
 $PYTHON test/load_cell_probe/test_z_descent.py
 $PYTHON test/load_cell_probe/test_mcutare_stale_zero.py
+# FILAMENT_GRAB: the load cell stops the insert flow's filament grab
+$PYTHON test/filament_grab/test_filament_grab.py
 $PYTHON test/homing_abort/test_homing_abort.py
 $PYTHON test/homing_abort/test_search_cap.py
 $PYTHON test/homing_abort/test_toolhead_disconnect.py

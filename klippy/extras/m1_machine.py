@@ -782,12 +782,19 @@ class M1Machine:
         except self.printer.command_error as e:
             gcmd.respond_info("Filament grab failed: %s" % (e,))
             return False
-        homing = self.printer.lookup_object(
-            'extruder_homing sensorless_extruder', None)
-        if homing is None:
-            return True
-        st = self._status_of(homing, self.reactor.monotonic())
-        grabbed = bool(st.get('last_triggered', True))
+        # filament_grab: the load cell grab (2026-12-02).  A config
+        # without it still has the StallGuard grab's result.
+        grab = self.printer.lookup_object('filament_grab', None)
+        if grab is not None:
+            st = self._status_of(grab, self.reactor.monotonic())
+            grabbed = bool(st.get('grabbed', True))
+        else:
+            homing = self.printer.lookup_object(
+                'extruder_homing sensorless_extruder', None)
+            if homing is None:
+                return True
+            st = self._status_of(homing, self.reactor.monotonic())
+            grabbed = bool(st.get('last_triggered', True))
         gcmd.respond_info("Filament grabbed" if grabbed
                           else "Filament not grabbed")
         return grabbed
