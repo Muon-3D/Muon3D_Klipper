@@ -52,7 +52,7 @@ STUBS = ('G0', 'G1', 'G90', 'G91', 'G92', 'M84', 'M107', 'M400', 'M117',
          # m1_machine's (klippy/extras/m1_machine.py, its own tests).
          'MACHINE_WAIT_READY', 'MACHINE_REQUIRE', 'MACHINE_HEAT_WAIT',
          'MACHINE_PAUSED',
-         'MACHINE_PAUSE_REASON', 'MACHINE_RESUMED', 'MACHINE_PLATE_CLEAR',
+         'MACHINE_PAUSE_REASON', 'MACHINE_RESUMED',
          'MACHINE_TOOLHEAD_CONNECTED',
          # position.cfg's and homing.cfg's, which only move (KAN-3813).
          'Z_PARK', '_STOW_IF_IDLE', '_STOW_AFTER_PRINT_ERROR',

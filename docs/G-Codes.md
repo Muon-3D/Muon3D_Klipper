@@ -1855,10 +1855,6 @@ field `toolhead_hotplug`: true after a disconnect, or for a first connect
 more than `toolhead_startup_grace` seconds after Klipper became ready;
 false for the toolhead MCU coming up at a Klipper start.
 
-#### MACHINE_PLATE_CLEAR
-`MACHINE_PLATE_CLEAR`: Say the plate is clear of the last print, so a new
-print may start without the plate being taken off and refitted.
-
 #### MACHINE_STATUS
 `MACHINE_STATUS`: Report the activity, the conditions, and what each action
 is missing.

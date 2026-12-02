@@ -777,11 +777,10 @@ def test_z_power_and_machine_commands():
     check(not rig.guard.is_dev_mode(), "the rig is not in dev mode")
     # registered whatever the allowlist says, so that removing an entry is
     # a refusal here and not an 'unknown command' that passes
-    for name in ('Z_POWER_STATUS', 'Z_POWER_RESET', 'MACHINE_STATUS',
-                 'MACHINE_PLATE_CLEAR'):
+    for name in ('Z_POWER_STATUS', 'Z_POWER_RESET', 'MACHINE_STATUS'):
         rig._register(name)
     for line in ('Z_POWER_STATUS', 'Z_POWER_RESET', 'MACHINE_STATUS',
-                 'MACHINE_PLATE_CLEAR', 'z_power_reset'):
+                 'z_power_reset'):
         for door in ('webhooks', 'pty', 'file'):
             err = rig.client(line, door)
             check(err is None, "%s passes from a client via %s (%s)"
@@ -789,7 +788,7 @@ def test_z_power_and_machine_commands():
             check(len(rig.calls) == 1, "and it ran: %s via %s"
                   % (line, door))
     # they take no parameters, so a client cannot add any
-    for line in ('Z_POWER_RESET FORCE=1', 'MACHINE_PLATE_CLEAR X=1'):
+    for line in ('Z_POWER_RESET FORCE=1', 'MACHINE_STATUS X=1'):
         err = rig.client(line)
         check(err is not None and refused_text_ok(err),
               "no parameters: %s (%r)" % (line, err))

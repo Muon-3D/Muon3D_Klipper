@@ -78,8 +78,6 @@ REASONS = {
     'bed_power_fault': "Bed power fault: check the bed and its cable, then"
                        " run Z_POWER_RESET",
     'fan_fault': "Hot-end fan fault: check the fan, then press Fan checked",
-    'plate_not_cleared': "Clear the last print: take the plate off and"
-                         " fit it again",
 }
 ORDER = list(REASONS)
 
@@ -99,9 +97,12 @@ HEAT_STOPS = {
 }
 
 # What each action needs (audit 4.3). Each entry names a check below.
+# A print no longer waits for the last one to be cleared off the plate
+# (plate taken off and refitted): it gave false positives and stopped
+# prints that had no reason to wait (Harry, 2026-12-02).
 REQUIRES = {
     'print': ('column_locked', 'plate', 'toolhead', 'hotend', 'filament',
-              'bed_power', 'fan', 'plate_cleared', 'load_cell'),
+              'bed_power', 'fan', 'load_cell'),
     'resume': ('column_locked', 'plate', 'toolhead', 'hotend',
                'filament', 'bed_power', 'fan'),
     'home_z': ('column_locked', 'plate', 'toolhead', 'load_cell'),
@@ -188,9 +189,6 @@ def missing(action, c):
         elif check == 'fan':
             if c.get('fan_fault'):
                 out.append('fan_fault')
-        elif check == 'plate_cleared':
-            if not c.get('plate_cleared', True):
-                out.append('plate_not_cleared')
         elif check == 'load_cell':
             # load_cell_probe latched a reading no load can make (the ADC
             # at its rail at rest): Z homes and meshes on that cell.
@@ -199,8 +197,7 @@ def missing(action, c):
     return sorted(set(out), key=ORDER.index)
 
 
-def activity(ps_state, is_paused, gate, preparing, faults, plate_cleared,
-             moving):
+def activity(ps_state, is_paused, gate, preparing, faults, moving):
     """The one activity (audit 4.1). A job is print_stats printing or
     paused, never toolhead motion (B-2)."""
     if ps_state in ('printing', 'paused'):
@@ -213,8 +210,6 @@ def activity(ps_state, is_paused, gate, preparing, faults, plate_cleared,
         return 'printing'
     if faults:
         return 'fault'
-    if ps_state in ('complete', 'cancelled') and not plate_cleared:
-        return ps_state
     if ps_state == 'error':
         return 'error'
     if moving:
@@ -270,8 +265,6 @@ class M1Machine:
         # than this after ready is a toolhead plugged in, not a start.
         self.toolhead_startup_grace = config.getfloat(
             'toolhead_startup_grace', 15., minval=0.)
-        self.require_plate_cleared = config.getboolean(
-            'require_plate_cleared', True)
         # Klipper's batch mode (an output file, as the klippy tests run)
         # has no clock to wait on; heaters.py skips its waits there too.
         self.batch = printer.get_start_args().get('debugoutput') is not None
@@ -288,10 +281,6 @@ class M1Machine:
         self.fan_modes = self.heaters = self.start_mark = None
         # Tracked state
         self.last_ps_state = None
-        self.job_printed = False       # this job reached 'printing'
-        self.plate_cleared = True      # see _track_plate
-        self.plate_off_since_end = False
-        self.last_plate = None
         self.bed_fault = False         # z_power's fault was latched
         self.job_targets = {'bed': 0., 'hotend': 0.}
         self.pause_reason = None
@@ -315,7 +304,6 @@ class M1Machine:
                 ('MACHINE_PAUSED', self.cmd_MACHINE_PAUSED),
                 ('MACHINE_PAUSE_REASON', self.cmd_MACHINE_PAUSE_REASON),
                 ('MACHINE_RESUMED', self.cmd_MACHINE_RESUMED),
-                ('MACHINE_PLATE_CLEAR', self.cmd_MACHINE_PLATE_CLEAR),
                 ('MACHINE_TOOLHEAD_CONNECTED',
                  self.cmd_MACHINE_TOOLHEAD_CONNECTED),
                 ('MACHINE_STATUS', self.cmd_MACHINE_STATUS)):
@@ -426,8 +414,6 @@ class M1Machine:
             c['filament'] = 'none'
         c['fan_fault'] = bool(self.fan_latch is not None
                               and getattr(self.fan_latch, 'latched', False))
-        c['plate_cleared'] = (self.plate_cleared
-                              or not self.require_plate_cleared)
         fault = getattr(self.load_cell_probe, 'get_load_cell_fault', None)
         c['load_cell_fault'] = bool(fault is not None and fault())
         return c
@@ -466,8 +452,7 @@ class M1Machine:
             c = self.conditions(eventtime)
         return activity(self.ps_state(eventtime), self.is_paused(),
                         self.gate is not None, self._preparing(),
-                        self.faults(c), self.plate_cleared,
-                        self._moving(eventtime))
+                        self.faults(c), self._moving(eventtime))
 
     # --- Tracking ------------------------------------------------------------
     def _poll(self, eventtime):
@@ -487,7 +472,6 @@ class M1Machine:
             self.last_ps_state = ps
         if ps == 'printing' and not paused and not self._preparing() \
                 and self.gate is None:
-            self.job_printed = True
             # The targets the print itself set, for RESUME to put back
             # after something zeroed them (z_power on a column unlock, the
             # detector on a plate pull, TOOLHEAD_DISCONNECT). Only non-zero
@@ -497,7 +481,6 @@ class M1Machine:
                 t = self._target(name)
                 if t > 0.:
                     self.job_targets[key] = t
-        self._track_plate(c['plate'])
         self._track_bed_fault(c)
         if c['toolhead'] == 'disconnected' and self.toolhead_connects:
             # Not before the first connect: at a Klipper start the deferred
@@ -510,15 +493,10 @@ class M1Machine:
     def _job_state_changed(self, old, new):
         if new in ('printing',) and old not in ('printing', 'paused'):
             # A new job. Its targets and pause record start empty.
-            self.job_printed = False
             self.job_targets = {'bed': 0., 'hotend': 0.}
             self._clear_pause()
         elif new in ('complete', 'cancelled', 'error', 'standby') \
                 and old in ('printing', 'paused'):
-            if self.job_printed and new in ('complete', 'cancelled', 'error'):
-                # Whatever it printed is on the plate (B-1, decision 3).
-                self.plate_cleared = False
-                self.plate_off_since_end = False
             self._clear_pause()
             self._end_prompt('pause')
             self._end_prompt('gate')
@@ -536,18 +514,6 @@ class M1Machine:
             self._send(["prompt_end"])
             self.prompt = None
         self.bed_fault = fault
-
-    def _track_plate(self, plate):
-        if plate == self.last_plate:
-            return
-        self.last_plate = plate
-        if plate == 'absent':
-            self.plate_off_since_end = True
-        elif plate == 'present' and self.plate_off_since_end \
-                and not self.plate_cleared:
-            self.plate_cleared = True
-            logging.info("m1_machine: plate taken off and refitted;"
-                         " the last print is cleared")
 
     def _paused_tick(self, eventtime):
         # Staged idle (audit 6.3): the bed goes off after a long pause. The
@@ -910,12 +876,6 @@ class M1Machine:
         self._end_prompt('pause')
         self._clear_pause()
 
-    cmd_MACHINE_PLATE_CLEAR_help = (
-        "Say the plate is clear of the last print (at the machine)")
-    def cmd_MACHINE_PLATE_CLEAR(self, gcmd):
-        self.plate_cleared = True
-        gcmd.respond_info("Plate marked clear")
-
     cmd_MACHINE_TOOLHEAD_CONNECTED_help = (
         "(TOOLHEAD_CONNECT) note a toolhead connect: plugged in, or a"
         " Klipper start")
@@ -954,7 +914,6 @@ class M1Machine:
             'ready': {a: not m for a, m in miss.items()},
             'faults': self.faults(c),
             'pause_reason': self.pause_reason,
-            'plate_cleared': c['plate_cleared'],
             'toolhead_hotplug': self.toolhead_hotplug,
             'cooling': self.cooling is not None,
             'job_targets': dict(self.job_targets),
