@@ -317,6 +317,10 @@ class M1Leds:
         printer.add_object('m1_machine', Status({
             'job_targets': {'bed': 0.0, 'hotend': 0.0}, 'saved_fan': 0.0}))
         printer.add_object('heater_bed', Status({'target': 0.0}))
+        # FILAMENT_GRAB's last result (Muon3D_Klipper#172): the insert
+        # prompts branch on it.
+        printer.add_object('filament_grab', Status({
+            'result': 'no_contact', 'grabbed': False}))
 
         self.stubbed = []
         for name in STUB_COMMANDS:
