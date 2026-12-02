@@ -848,7 +848,18 @@ class ContactGuard:
         if 'z' in str(axes).lower():
             logging.info("contact_guard: Z homed flag cleared; plate height"
                          " not known until the next home")
+            lift = (self.lift_clear, self.lift_anchor)
             self._drop_height()
+            if getattr(self.homing_scope, 'in_scope', False):
+                # Inside a G28 the clear is the macro's own: it lifts Z
+                # blind, then clears the flag (and _HOME_X and _HOME_Y set
+                # and clear it again). Dropping the lift there left G28 X Y
+                # with nothing to vouch for XY, so the full purge's park
+                # after it was refused (bradawl, 2026-12-02). The lift is
+                # anchored on the Z steppers' own counts, which a flag does
+                # not change; _lift_holds checks them at every use, and an
+                # error inside G28 still drops it (_handle_command_error).
+                self.lift_clear, self.lift_anchor = lift
 
     def _handle_bed_removed(self):
         # The plate went back on (or will) wherever it seats: neither the

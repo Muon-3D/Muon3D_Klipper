@@ -377,9 +377,14 @@ def g28_xy(r, lift=LIFT):
     r.set_position()
     r.homing_move('z', lift)
     p.toolhead.position[2] = 100. - lift
+    # SET_KINEMATIC_POSITION CLEAR_HOMED=Z, as the macro does after the
+    # lift; _HOME_Y and _HOME_X set Z's flag and clear it again
     p.toolhead.homed_axes = 'xy'
+    p.send_event("force_move:homing_cleared", 'z')
     r.homing_move('y', 5.)
+    p.send_event("force_move:homing_cleared", 'z')
     r.homing_move('x', 5.)
+    p.send_event("force_move:homing_cleared", 'z')
     p.send_event("homing_scope:end")
     p.homing_scope.in_scope = False
     r.guard.get_position()
@@ -432,6 +437,34 @@ def test_cut_filament_fakes_z_zero_after_the_lift():
     # and the fake is no height: once Z goes down from there, Home first
     r.move(116., 10., -0.5)
     assert r.refused(120., 10., -0.5) == HOME_FIRST
+
+
+def test_full_purge_parks_after_g28_x_y():
+    # bradawl, 2026-12-02: FILAMENT_INSERT_FULL_PURGE with Z unhomed. G28 X Y
+    # lifted 10 mm and cleared Z's flag, and the clear dropped the lift, so
+    # the park after SET_KINEMATIC_POSITION Z=0 SET_HOMED=Z was refused:
+    # refused move [200.0125, 170.05, 0.0] -> [195.1, 6.0, 0.0]
+    r = Rig(z=20., homed=False)
+    g28_xy(r)
+    assert r.status()['lift_clear'] is True
+    th = r.printer.toolhead
+    th.position[:3] = [200.0125, 170.05, 0.]
+    th.homed_axes = 'xyz'
+    r.set_position()
+    r.guard.get_position()
+    assert r.refused(195.1, 6., 0.) is None
+
+
+def test_a_z_clear_outside_g28_still_ends_the_lift():
+    # z_power's PGOOD recovery clears Z's flag outside any G28: the Z driver
+    # may have lost its supply, so the lift no longer vouches for anything
+    r = Rig(z=20., homed=False)
+    g28_xy(r)
+    z = r.printer.toolhead.position[2]
+    assert r.refused(60., 60., z) is None
+    r.printer.send_event("force_move:homing_cleared", 'z')
+    assert r.status()['lift_clear'] is False
+    assert r.refused(70., 60., z) == HOME_FIRST
 
 
 def test_park_printer_fakes_z_fifty_after_a_z_park():
