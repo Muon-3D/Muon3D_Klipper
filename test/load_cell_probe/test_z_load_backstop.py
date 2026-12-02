@@ -738,6 +738,7 @@ def test_10_configured_limits_are_in_status_and_the_log(mod):
             'z_backstop_ceiling_counts_config': 0,
             'z_backstop_wrong_way_factor': 1.0,
             'z_backstop_wrong_way_rate_counts': 0.,
+            'z_backstop_wrong_way_filter_hz': 0.,
             'z_backstop_confirm_time': 0.02}
     assert st == want, st
     w2, cell2, homing2 = make_watch(
@@ -895,6 +896,46 @@ def test_11_arming_is_logged_and_deduped(mod):
           'change, armed rules in status')
 
 
+def test_12_wrong_way_filter_ignores_heating_creep(mod):
+    # bradawl, 2026-12-02: a home during the hot end's heat-up saw the zero
+    # creep the wrong way at 120-150k counts a second.  Through the 1 Hz
+    # high-pass the guard lets a creep of 200k a second run 10 s, while a
+    # snag or a press read backwards still stops the move in milliseconds.
+    tare, delta, d = 0, 120000, -1.
+    n = 10 * SPS
+    creep = [tare + int(200000. * i / SPS) for i in range(n)]
+    w, homing, idx = first_abort_sample(mod, tare, d, delta, creep)
+    assert idx is not None, "unfiltered, the creep must trip (control)"
+    w, homing, idx = first_abort_sample(mod, tare, d, delta, creep,
+                                        z_move_wrong_way_filter_hz=1.0)
+    assert idx is None, "filtered, 10 s of 200k/s creep tripped at %r" % idx
+    # a snag: 250k the wrong way inside 5 ms, on top of the same creep
+    k = 5 * SPS
+    snag = creep[:k] + [c + min(250000, 250000 * (i + 1) // 10)
+                        for i, c in enumerate(creep[k:k + SPS])]
+    w, homing, idx = first_abort_sample(mod, tare, d, delta, snag,
+                                        z_move_wrong_way_filter_hz=1.0)
+    assert idx is not None and idx - k < int(0.05 * SPS), (idx, k)
+    assert w.last_fired == w.REASON_WRONG_WAY, w.last_fired
+    # a press read backwards: the bed pushes the load up 15M counts a
+    # second, from rest
+    rest = SPS // 2
+    backwards = [tare] * rest + [tare + int(15e6 * i / SPS)
+                                 for i in range(SPS // 2)]
+    w, homing, idx = first_abort_sample(mod, tare, d, delta, backwards,
+                                        z_move_wrong_way_filter_hz=1.0)
+    assert idx is not None and idx - rest < int(0.03 * SPS), (idx, rest)
+    # the press side is judged raw: a slow press past the ceiling stops it
+    press = [tare - int(100000. * i / SPS) for i in range(5 * SPS)]
+    w, homing, idx = first_abort_sample(mod, tare, d, delta, press,
+                                        z_move_wrong_way_filter_hz=1.0)
+    assert idx is not None and w.last_fired == w.REASON_CEILING, (
+        idx, w.last_fired)
+    assert w.get_status()['z_backstop_wrong_way_filter_hz'] == 1.0
+    print('ok  12 the 1 Hz filter ignores 200k/s heating creep; a snag, a '
+          'backwards press and a slow press still stop the move')
+
+
 def main():
     mod = tg.load_module(tg._paths.patched(
         'klippy/extras/load_cell_probe.py'))
@@ -906,7 +947,8 @@ def main():
              test_8_integration_with_real_homing,
              test_9_muon_ads1220_cadence,
              test_10_configured_limits_are_in_status_and_the_log,
-             test_11_arming_is_logged_and_deduped]
+             test_11_arming_is_logged_and_deduped,
+             test_12_wrong_way_filter_ignores_heating_creep]
     failed = []
     for t in tests:
         try:

@@ -783,6 +783,19 @@ class ZLoadBackstop:
         # milliseconds, far faster than this.  0 keeps the fixed limit.
         self._wrong_way_rate = config.getfloat(
             'z_move_wrong_way_rate_counts', 0., minval=0.)
+        # The wrong-way side is judged on the load through a 2nd order
+        # high-pass at this cutoff (Hz), the same shape as the trigger's
+        # drift stage (bradawl, 2026-12-02).  A slow creep of the zero, such
+        # as a hot end heating from cold during the home (120-150k counts a
+        # second with a rubbing sock), is filtered out, as the trigger
+        # already filters it.  A sudden move the wrong way (a snag, a sensor
+        # glitch, a press read backwards) passes the filter within a few
+        # milliseconds and still stops the move.  The press side of the
+        # ceiling stays on the raw load.  0 judges the raw load.
+        self._wrong_way_filter_hz = config.getfloat(
+            'z_move_wrong_way_filter_hz', 0., minval=0., maxval=20.)
+        self._hp = None         # biquad coefficients for the descent
+        self._hp_z1 = self._hp_z2 = 0.
         for option in self.REMOVED_OPTIONS:
             if hasattr(config, 'deprecate'):
                 config.deprecate(option)
@@ -844,6 +857,10 @@ class ZLoadBackstop:
         self._direction = press_direction
         self._ceiling = ceiling
         self._wrong = wrong
+        self._hp = None
+        self._hp_z1 = self._hp_z2 = 0.
+        if self._wrong_way_filter_hz > 0. and press_direction in (-1, 1):
+            self._hp = self.highpass_coeffs(self._wrong_way_filter_hz, sps)
         self._need = need
         self._over_run = self._wrong_run = 0
         self._over_t0 = self._wrong_t0 = None
@@ -951,25 +968,48 @@ class ZLoadBackstop:
                 and run >= self.MIN_CONSECUTIVE
                 and t - t0 >= self._confirm_time)
 
+    # 2nd order Butterworth high-pass (bilinear transform) as (b0, b1,
+    # b2, a1, a2).  Its output starts at 0 from the tare, like the trigger's
+    # drift stage.
+    @staticmethod
+    def highpass_coeffs(cutoff_hz, sps):
+        k = math.tan(math.pi * min(cutoff_hz, 0.45 * sps) / float(sps))
+        q = math.sqrt(2.)
+        norm = 1. / (1. + q * k + k * k)
+        return (norm, -2. * norm, norm, 2. * (k * k - 1.) * norm,
+                (1. - q * k + k * k) * norm)
+
+    def _highpass(self, x):
+        b0, b1, b2, a1, a2 = self._hp
+        y = b0 * x + self._hp_z1
+        self._hp_z1 = b1 * x - a1 * y + self._hp_z2
+        self._hp_z2 = b2 * x - a2 * y
+        return y
+
     def _judge(self, counts, t=None):
         dev = counts - self._tare
+        # The wrong side is judged on the high-passed load (see __init__)
+        wdev = self._highpass(dev) if self._hp is not None else dev
         # The creep allowance (z_move_wrong_way_rate_counts) for the time
         # since the descent started.  It widens only the wrong-way side, of
         # both rules: a press is judged against the fixed ceiling.
         creep = 0.
         if self._wrong_way_rate > 0. and t is not None:
             creep = self._wrong_way_rate * max(0., t - self._start_time)
-        wrong_side = (self._direction in (-1, 1)
-                      and dev * self._direction < 0.)
-        ceiling = self._ceiling + (creep if wrong_side else 0.)
-        if self._ceiling and abs(dev) > ceiling:
+        if self._direction in (-1, 1):
+            # press side on the raw load, wrong side on the filtered one
+            over = (dev * self._direction > self._ceiling
+                    or -wdev * self._direction > self._ceiling + creep)
+        else:
+            over = abs(dev) > self._ceiling
+        if self._ceiling and over:
             if not self._over_run:
                 self._over_t0 = t
             self._over_run += 1
         else:
             self._over_run = 0
         if (self._wrong and self._direction in (-1, 1)
-                and dev * self._direction < -(self._wrong + creep)):
+                and wdev * self._direction < -(self._wrong + creep)):
             if not self._wrong_run:
                 self._wrong_t0 = t
             self._wrong_run += 1
@@ -1006,6 +1046,7 @@ class ZLoadBackstop:
         # so an install can be checked with no probe having run.
         return {'z_backstop_ceiling_counts': self._ceiling,
                 'z_backstop_wrong_way_rate_counts': self._wrong_way_rate,
+                'z_backstop_wrong_way_filter_hz': self._wrong_way_filter_hz,
                 'z_backstop_wrong_way_counts': self._wrong,
                 'z_backstop_fired': self.last_fired,
                 'z_backstop_armed_rules': self._armed_rules,
