@@ -38,9 +38,14 @@
 #
 # The speed sets how hard it hits: the trigger fires at 0.5M but the press
 # overshoots while the move stops, to 2.0M-2.8M at 30 mm/s and 1.3M-1.5M at
-# 15 mm/s.  After a 30 mm/s ram the tip wedges in the cold nozzle and the
-# gears slip on it when they back off (0.4M-0.6M left); after a 15 mm/s
-# ram a 2 mm back-off leaves under 0.1M.  Hence 15 mm/s and 2 mm.
+# 15 mm/s.  After a 30 mm/s ram a 1.5 mm back-off left 0.4M-0.6M; after a
+# 15 mm/s ram a 2 mm back-off left under 0.1M.  Hence 15 mm/s and 2 mm.
+# These loads were cold: the new filament pushed on the cut end of the old
+# one in the heatsink, not into the hot end.  What is left after the
+# back-off is most likely the hot end not reseating to the same preload
+# against the silicone sock's friction (Harry), not filament still
+# pressing.  The next tap copes with it: it zeroes before every descent,
+# and forget_zero() stops MCUTARE reusing the zero taken before the ram.
 #
 # The result is in the status (result: grabbed / no_contact / unconfirmed /
 # error) with the contact distance.  The contact distance is information, not
@@ -80,6 +85,9 @@ class GrabSteppers(object):
         for t, steppers in self.saved:
             t._steppers = steppers
         self.saved = None
+        logging.info("filament_grab: the load cell trigger stops %s again",
+                     [s.get_name() for t in self.dispatch._trsyncs
+                      for s in t._steppers])
         return False
 
 
