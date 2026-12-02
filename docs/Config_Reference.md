@@ -6122,6 +6122,16 @@ sensor_type:
 #   (trigger_counts or trigger_percent with safety_model=preloaded_max),
 #   and not on a descent that uses MCUTARE. 0 turns it off, otherwise at
 #   least 0.5. The default is 1.0.
+#z_move_wrong_way_filter_hz: 0
+#   Judges the wrong-way side of both rules above on the load through a
+#   2nd order high-pass at this cutoff, so a slow creep of the zero (a
+#   hot end heating during the home) does not end the move, while a
+#   sudden change the wrong way still does. The press side of the
+#   ceiling stays on the raw load. 0 judges the raw load. The default
+#   is 0; the M1 uses 1.0, the cutoff of its trigger's drift stage.
+#z_move_wrong_way_rate_counts: 0
+#   Widens the wrong-way side of both rules by this many counts for
+#   each second of the descent. The default is 0.
 #mcutare_max_zero_age: 5.0
 #   A tap sent with MCUTARE=1 reuses the zero the previous tap left,
 #   unless that zero is older than this many seconds (a reheated, drifting
