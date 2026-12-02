@@ -87,6 +87,10 @@ class ExtruderHoming:
             self.printer_extruder = target
         self.extruder_stepper = target.extruder_stepper
         self.stepper = self.extruder_stepper.stepper
+        ffi_main, ffi_lib = chelper.get_ffi()
+        self._session_sk = ffi_main.gc(
+            ffi_lib.cartesian_stepper_alloc(b'x'), ffi_lib.free)
+        self._saved_sk = None
         self.mcu_endstop.add_stepper(self.stepper)
         self.commanded_pos = self._get_target_position()
 
@@ -129,17 +133,47 @@ class ExtruderHoming:
         stepper_enable = self.printer.lookup_object('stepper_enable')
         stepper_enable.set_motors_enable([stepper_name], False)
 
+    # A manual session drives the stepper from this section's own trapq
+    # through a plain cartesian step generator, as manual_stepper does, not
+    # through the extruder's.  The extruder's generator (kin_extruder.c)
+    # reads every move as start + distance and ignores axes_r, because the
+    # extruder's own trapq always carries axes_r 1 with signed velocities.
+    # This section queues a reverse move as axes_r -1 with positive
+    # velocities, so the extruder's generator ran it forward.  With its
+    # pressure advance smoothing it also blended the position resets of
+    # this trapq into the motion.  On bradawl (2026-12-02) a "retract" went
+    # forward, a back-off did not move, and a 10 mm retract at 10 mm/s
+    # sent its steps 8 ticks apart and shut the toolhead MCU down ("Timer
+    # too close").  With SMOOTH_TIME=0 a -2 mm move ran +402 steps forward.
     def _begin_manual_session(self):
         toolhead = self.printer.lookup_object('toolhead')
         toolhead.wait_moves()
         self.motion_queuing.wipe_trapq(self.trapq)
         self.commanded_pos = self._get_target_position()
+        self._saved_sk = self.stepper.set_stepper_kinematics(self._session_sk)
         self._set_stepper_position(self.commanded_pos)
-        return self.stepper.set_trapq(self.trapq)
+        old_trapq = self.stepper.set_trapq(self.trapq)
+        self.motion_queuing.check_step_generation_scan_windows()
+        return old_trapq
 
     def _end_manual_session(self, old_trapq):
         self.stepper.set_trapq(old_trapq)
         self.motion_queuing.wipe_trapq(self.trapq)
+        saved_sk, self._saved_sk = self._saved_sk, None
+        if saved_sk is not None:
+            # Give the extruder's generator back at the new position, and
+            # mark the position in its trapq as toolhead.set_position does,
+            # so its smoothing never spans the jump.
+            toolhead = self.printer.lookup_object('toolhead')
+            toolhead.flush_step_generation()
+            self.stepper.set_stepper_kinematics(saved_sk)
+            if old_trapq is not None:
+                ffi_main, ffi_lib = chelper.get_ffi()
+                ffi_lib.trapq_set_position(old_trapq,
+                                           toolhead.get_last_move_time(),
+                                           self.commanded_pos, 0., 0.)
+            self.stepper.set_position([self.commanded_pos, 0., 0.])
+            self.motion_queuing.check_step_generation_scan_windows()
         self._sync_target_position(self.commanded_pos)
         self._sync_fileoutput_stepper()
 
