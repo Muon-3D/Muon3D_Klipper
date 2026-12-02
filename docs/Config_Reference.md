@@ -5018,10 +5018,10 @@ toolhead filament switch, `[hotend_fan_latch]`, `print_stats` and
 paused it leaves a running part fan at the print's speed until the hot
 end has cooled below `pause_cool_temp`, then turns it off. The status object
 reports `activity` (`idle`, `busy`, `waiting`, `preparing`, `printing`,
-`paused`, `complete`, `cancelled`, `error`, `fault`), `conditions`,
+`paused`, `error`, `fault`), `conditions`,
 `missing` and `ready` per action (`print`, `resume`, `home_z`, `home_xy`;
 the missing items are reason codes), `faults`, `pause_reason`,
-`plate_cleared`, `job_targets` (the last non-zero bed and hot-end targets
+`job_targets` (the last non-zero bed and hot-end targets
 the print set), `saved_fan`, `cooling` (the pause cool-down is running),
 `toolhead_hotplug` (the last toolhead connect was a toolhead plugged in,
 not a Klipper start) and `gate`. With this section
@@ -5037,9 +5037,6 @@ file as printing, not toolhead motion.
 #pause_bed_off_time: 1800
 #   Seconds into a pause after which the bed is turned off. RESUME reheats
 #   it to the print's target. 0 keeps it on.
-#require_plate_cleared: True
-#   After a print that printed something, refuse the next print until the
-#   plate has been taken off and refitted (or MACHINE_PLATE_CLEAR).
 #pause_cool_temp:
 #   On a pause, a part fan that was on keeps running at the print's speed
 #   until the hot end is below this temperature, where filament no longer

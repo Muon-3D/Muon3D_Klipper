@@ -444,8 +444,6 @@ class AbortMidPrintStart(unittest.TestCase):
         st = rig.m1.get_status(rig.reactor.monotonic())
         self.assertEqual(st['activity'], 'error')
         self.assertIsNone(st['gate'])
-        # a job that never got past PRINT_START leaves nothing on the plate
-        self.assertTrue(st['plate_cleared'])
         self.assertFalse(rig.m1.cooling is not None)
 
     def test_nothing_lands_later_and_a_new_job_starts(self):

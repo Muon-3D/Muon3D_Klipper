@@ -22,7 +22,7 @@ from extras import z_power  # noqa: E402
 
 READY = {'column': 'locked', 'bed_power': 'ready', 'plate': 'present',
          'toolhead': 'connected', 'hotend': 'ntc', 'filament': 'present',
-         'fan_fault': False, 'plate_cleared': True}
+         'fan_fault': False}
 
 
 def cond(**kw):
@@ -39,10 +39,9 @@ class TestMissing(unittest.TestCase):
     def test_everything_missing_is_listed_at_once_in_order(self):
         # Audit R3/F14: not the first missing item, all of them.
         c = cond(column='unlocked', plate='absent', toolhead='disconnected',
-                 bed_power='unlocked', plate_cleared=False)
+                 bed_power='unlocked')
         self.assertEqual(missing('print', c), [
-            'column_unlocked', 'plate_absent', 'toolhead_disconnected',
-            'plate_not_cleared'])
+            'column_unlocked', 'plate_absent', 'toolhead_disconnected'])
 
     def test_bed_power_only_once_column_and_plate_are_right(self):
         self.assertEqual(missing('print', cond(plate='absent',
@@ -95,11 +94,6 @@ class TestMissing(unittest.TestCase):
         # muon_hotend re-detects the type itself. No same-type check.
         self.assertEqual(missing('resume', cond(hotend='pt1000')), [])
 
-    def test_plate_cleared_is_for_a_new_print_only(self):
-        c = cond(plate_cleared=False)
-        self.assertEqual(missing('print', c), ['plate_not_cleared'])
-        self.assertEqual(missing('resume', c), [])
-
     def test_xy_home_needs_the_column_fitted_not_locked(self):
         self.assertEqual(missing('home_xy', cond(column='unlocked',
                                                  plate='absent')), [])
@@ -117,34 +111,33 @@ class TestMissing(unittest.TestCase):
 class TestActivity(unittest.TestCase):
     def test_motion_is_never_a_job(self):
         # Audit R1/F1: the boot auto-load made idle_timeout "Printing".
-        self.assertEqual(activity('standby', False, False, False, [], True,
-                                  True), 'busy')
-        self.assertEqual(activity('standby', False, False, False, [], True,
-                                  False), 'idle')
+        self.assertEqual(activity('standby', False, False, False, [], True),
+                         'busy')
+        self.assertEqual(activity('standby', False, False, False, [], False),
+                         'idle')
 
     def test_job_states(self):
-        self.assertEqual(activity('printing', False, True, True, [], True,
-                                  True), 'waiting')
-        self.assertEqual(activity('printing', False, False, True, [], True,
-                                  True), 'preparing')
-        self.assertEqual(activity('printing', False, False, False, [], True,
-                                  True), 'printing')
+        self.assertEqual(activity('printing', False, True, True, [], True),
+                         'waiting')
+        self.assertEqual(activity('printing', False, False, True, [], True),
+                         'preparing')
+        self.assertEqual(activity('printing', False, False, False, [], True),
+                         'printing')
         self.assertEqual(activity('printing', True, False, False,
-                                  ['fan_fault'], True, False), 'paused')
-        self.assertEqual(activity('paused', False, False, False, [], True,
-                                  False), 'paused')
+                                  ['fan_fault'], False), 'paused')
+        self.assertEqual(activity('paused', False, False, False, [], False),
+                         'paused')
 
-    def test_complete_until_the_plate_is_cleared(self):
-        self.assertEqual(activity('complete', False, False, False, [], False,
-                                  False), 'complete')
-        self.assertEqual(activity('complete', False, False, False, [], True,
-                                  False), 'idle')
+    def test_a_finished_job_is_idle(self):
+        # Nothing waits for the plate to be cleared (2026-12-02).
+        self.assertEqual(activity('complete', False, False, False, [], False),
+                         'idle')
         self.assertEqual(activity('cancelled', False, False, False, [],
-                                  False, False), 'cancelled')
+                                  False), 'idle')
 
     def test_fault_without_a_job(self):
         self.assertEqual(activity('complete', False, False, False,
-                                  ['fan_fault'], False, False), 'fault')
+                                  ['fan_fault'], False), 'fault')
 
 
 # --- Stubs ---------------------------------------------------------------
@@ -617,61 +610,24 @@ class TestStartGate(unittest.TestCase):
         self.assertEqual(m.reactor.pauses, 0)
 
 
-class TestPlateCleared(unittest.TestCase):
-    def finish(self, m, state='complete'):
-        m.ps.status['state'] = state
-        m.poll()
-
-    def test_a_finished_print_must_come_off_before_the_next(self):
-        m = Machine()
-        m.start_print()
-        m.poll()            # printing, past PRINT_START
-        self.finish(m)
-        self.assertEqual(m.m1.get_status(0)['activity'], 'complete')
-        self.assertEqual(m.m1.get_status(0)['missing']['print'],
-                         ['plate_not_cleared'])
-        m.detector.present = False
-        m.poll()
-        self.assertFalse(m.m1.plate_cleared)
-        m.detector.present = True
-        m.poll()
-        self.assertTrue(m.m1.plate_cleared)
-        self.assertEqual(m.m1.get_status(0)['activity'], 'idle')
-        self.assertEqual(m.m1.get_status(0)['missing']['print'], [])
-
-    def test_plate_off_before_the_end_does_not_count(self):
-        m = Machine()
-        m.start_print()
-        m.poll()
-        m.detector.present = False
-        m.poll()
-        m.detector.present = True
-        m.poll()
-        self.finish(m)
-        self.assertFalse(m.m1.plate_cleared)
-
-    def test_cancel_during_print_start_prints_nothing(self):
-        m = Machine()
-        m.m1.start_mark = type('Mark', (), {'variables': {'phase': 'home'}})()
-        m.start_print()
-        m.poll()
-        self.finish(m, 'cancelled')
-        self.assertTrue(m.m1.plate_cleared)
-
-    def test_operator_override(self):
-        m = Machine()
-        m.start_print()
-        m.poll()
-        self.finish(m)
-        m.run('MACHINE_PLATE_CLEAR')
-        self.assertEqual(m.m1.get_status(0)['missing']['print'], [])
-
-    def test_can_be_switched_off(self):
-        m = Machine(require_plate_cleared=False)
-        m.start_print()
-        m.poll()
-        self.finish(m)
-        self.assertEqual(m.m1.get_status(0)['missing']['print'], [])
+class TestNoPlateClearedGate(unittest.TestCase):
+    def test_the_next_print_does_not_wait_for_the_plate(self):
+        # The plate-cleared gate was removed (Harry, 2026-12-02): it gave
+        # false positives. A finished print leaves nothing missing.
+        for state in ('complete', 'cancelled', 'error'):
+            m = Machine()
+            m.start_print()
+            m.poll()            # printing, past PRINT_START
+            m.ps.status['state'] = state
+            m.poll()
+            self.assertEqual(m.m1.get_status(0)['missing']['print'], [],
+                             state)
+            if state != 'error':
+                # no longer held at 'complete' until the plate is cleared
+                self.assertEqual(m.m1.get_status(0)['activity'], 'idle',
+                                 state)
+        self.assertNotIn('plate_not_cleared', m1_machine.REASONS)
+        self.assertNotIn('MACHINE_PLATE_CLEAR', m.gcode.commands)
 
 
 class TestPauseAndResume(unittest.TestCase):
@@ -1250,7 +1206,7 @@ class TestStatus(unittest.TestCase):
                      'toolhead_disconnected', 'hotend_detecting',
                      'hotend_failed', 'filament_absent',
                      'bed_power_starting', 'bed_power_inhibited',
-                     'bed_power_fault', 'fan_fault', 'plate_not_cleared',
+                     'bed_power_fault', 'fan_fault',
                      'load_cell_fault'):
             self.assertIn(code, m1_machine.REASONS)
 
