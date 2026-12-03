@@ -101,11 +101,14 @@ def find_segments(runs, min_levels=8, min_step=0.5):
         if hi - lo < min_step or abs((b[1] - b[0]) - lv) > 0.25 * lv:
             i += 1
             continue
+        # The slicer rounds X, so short levels jitter by ~1 % in length and
+        # so in flow (bradawl, 5 Hz levels 0.56 mm long: 3.96-4.04 mm3/s).
+        ftol = max(0.08, 0.15 * (hi - lo))
         j = i + 1
         while j + 1 < len(runs):
             c = runs[j + 1]
             want = runs[j - 1][2]
-            if (abs(c[2] - want) > 0.08 or abs((c[1] - c[0]) - lv) > 0.25 * lv
+            if (abs(c[2] - want) > ftol or abs((c[1] - c[0]) - lv) > 0.25 * lv
                     or c[0] - runs[j][1] > 0.01):
                 break
             j += 1
