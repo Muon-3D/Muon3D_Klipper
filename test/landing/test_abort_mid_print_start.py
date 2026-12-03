@@ -410,13 +410,14 @@ class AbortMidPrintStart(unittest.TestCase):
         # "printing": its PAUSE marked pause_resume paused on a print that
         # was about to be "error". _ON_PRINT_ERROR now clears it (CLEAR_PAUSE),
         # as CANCEL_PRINT does.
+        # Since 2026-12-02 a pull this early in PRINT_START is PRINT_START's
+        # to put right (removedDuringStart), so BED_REMOVED does not PAUSE
+        # at all: the homing error still ends the print.
         rig = self.after_failed_start()
         names = rig.names()
-        pause = names.index('M104 S0')        # PAUSE's hot-end-off line
-        err = names.index('TURN_OFF_HEATERS')
-        self.assertLess(pause, err, "BED_REMOVED's PAUSE ran first")
-        self.assertEqual(rig.log[pause][1], 'printing')
-        self.assertEqual(rig.log[err][1], 'printing')
+        self.assertTrue(rig.det.removed_during_start)
+        self.assertNotIn('M104 S0', names)    # PAUSE's hot-end-off line
+        self.assertIn('TURN_OFF_HEATERS', names)
         self.assertFalse(rig.pr.is_paused, "pause_resume.is_paused")
         self.assertFalse(rig.pr.pause_command_sent)
         self.assertIsNone(rig.m1.pause_reason)

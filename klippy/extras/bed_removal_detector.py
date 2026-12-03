@@ -41,6 +41,9 @@ class BedRemovalDetector:
         # renders later (behind the gcode mutex) and must not re-derive it
         # from a state the pause itself has already changed.
         self.removed_while_printing = False
+        # This removal came early in PRINT_START, which puts it right itself
+        # (see handle_bed_removal). BED_REMOVED reads it as removedDuringStart.
+        self.removed_during_start = False
         # print_stats.print_start_time of the print whose PRINT_END has begun,
         # or None. Keyed to that print, not a bare flag, so it cannot outlive
         # it: a stale mark would silently suppress the KAN-79 pause on the
@@ -164,7 +167,16 @@ class BedRemovalDetector:
         # now, not whenever the macro below wins the gcode mutex, because
         # what it is stopping is a toolhead extruding into open air. The
         # PAUSE in BED_REMOVED then completes the pause normally.
-        self.removed_while_printing = self._in_print_phase(eventtime)
+        # Early in PRINT_START (m1_machine.PLATE_PULL_RECOVERABLE) the print
+        # start puts a pull right itself: its bed wait waits for the plate,
+        # heats again and homes Z again. Pausing there ended the print
+        # instead (Harry, 2026-12-02).
+        in_print = self._in_print_phase(eventtime)
+        m1 = self.printer.lookup_object('m1_machine', None)
+        self.removed_during_start = bool(
+            in_print and m1 is not None and m1.plate_pull_recoverable())
+        self.removed_while_printing = (in_print
+                                       and not self.removed_during_start)
         if self.removed_while_printing:
             self.pause_resume.send_pause_command()
         reactor = self.printer.get_reactor()
@@ -253,6 +265,7 @@ class BedRemovalDetector:
         # removedWhilePrinting is what BED_REMOVED reads to decide whether to
         # PAUSE and say the print is paused. printEnding is informational.
         return {'bedRemoved': self.bed_removed,
+                'removedDuringStart': self.removed_during_start,
                 'plateKnown': self.plate_known,
                 'restoreTarget': self.restore_target or 0.,
                 'removedWhilePrinting': self.removed_while_printing,

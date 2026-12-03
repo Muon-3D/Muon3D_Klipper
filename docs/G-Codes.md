@@ -1831,10 +1831,13 @@ ACTION needs is missing, after waiting up to WAIT seconds (at most 10). For
 machine and offers Resume once it is complete. RESUME runs it first.
 
 #### MACHINE_HEAT_WAIT
-`MACHINE_HEAT_WAIT HEATER=<heater> MINIMUM=<temperature>`: Like
-TEMPERATURE_WAIT, but fails when the heater's target drops below MINIMUM or
-what it heats goes away: for `heater_bed` the plate or the locked column,
-for the hot end the toolhead, its sensor, or the fan.
+`MACHINE_HEAT_WAIT HEATER=<heater> MINIMUM=<temperature> [REHOME=<macro>]`:
+Like TEMPERATURE_WAIT, but fails when the heater's target drops below
+MINIMUM or what it heats goes away: for `heater_bed` the plate or the locked
+column, for the hot end the toolhead, its sensor, or the fan. With REHOME, a
+plate pulled during the wait (or before it, with the plate height lost) is
+waited out instead: once the plate is back the heater's target is set again
+and the macro runs to home Z again. PRINT_START's first bed wait uses it.
 
 #### MACHINE_PAUSED
 `MACHINE_PAUSED REASON=<code> [FAN=<0..1>]`: Called by PAUSE. Records a new
