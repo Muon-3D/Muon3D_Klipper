@@ -390,15 +390,37 @@ class PALineTest:
         return getattr(es, 'pressure_advance', None)
 
     # --- commands --------------------------------------------------------
+    # Both commands run inside the print file.  Klipper shuts the printer
+    # down on any unexpected exception in a command, and a CommandError ends
+    # the print, so neither may escape: this is a measurement, never a
+    # reason to stop a print (bradawl, 2026-12-03: an AttributeError here
+    # shut the printer down after the lanes).
     cmd_PA_TEST_BEGIN_help = ("Start recording the load cell for the PA test"
                               " lanes that follow")
 
     def cmd_PA_TEST_BEGIN(self, gcmd):
+        try:
+            self._begin(gcmd)
+        except Exception as e:
+            logging.exception("pa_line_test: PA_TEST_BEGIN failed")
+            s = self.session
+            if s is not None and s.get('collector') is not None:
+                try:
+                    s['collector'].stop_collecting()
+                except Exception:
+                    pass
+            if s is not None:
+                s['collector'] = None
+                s['skip'] = 'begin_error: %s' % (e,)
+            gcmd.respond_info("PA test: not measured (%s)" % (e,))
+
+    def _begin(self, gcmd):
         material = gcmd.get('MATERIAL', 'UNKNOWN').strip().upper() or 'UNKNOWN'
         default_pa = gcmd.get_float('DEFAULT_PA', None, minval=0.)
         mode = gcmd.get('MODE', self.mode).lower()
         if mode not in ('off', 'shadow', 'apply'):
-            raise gcmd.error("MODE must be off, shadow or apply")
+            gcmd.respond_info("PA test: unknown MODE %s, using shadow" % (mode,))
+            mode = 'shadow'
         s = {'material': material, 'default_pa': default_pa, 'mode': mode,
              'kind': gcmd.get('KIND', 'bed').lower(),
              'pattern': gcmd.get('PATTERN', '1'),
@@ -440,6 +462,33 @@ class PALineTest:
 
     def cmd_PA_TEST_END(self, gcmd):
         s = self.session
+        try:
+            self._end(gcmd)
+        except Exception as e:
+            logging.exception("pa_line_test: PA_TEST_END failed")
+            self.session = None
+            if s is not None and s.get('collector') is not None:
+                try:
+                    s['collector'].stop_collecting()
+                except Exception:
+                    pass
+            pa = None
+            if s is not None:
+                pa = (s.get('pa_before') if s.get('no_apply')
+                      else s.get('default_pa', s.get('pa_before')))
+                if pa is None:
+                    pa = s.get('pa_before')
+            if pa is not None:
+                try:
+                    self._set_pa(gcmd, pa)
+                except Exception:
+                    logging.exception("pa_line_test: could not set PA")
+            self.last = {'result': 'error', 'reason': str(e), 'pa_used': pa}
+            gcmd.respond_info("PA test: error (%s); using PA %s" % (
+                e, '%.4f' % pa if pa is not None else '-'))
+
+    def _end(self, gcmd):
+        s = self.session
         self.session = None
         if s is None:
             gcmd.respond_info("PA test: no PA_TEST_BEGIN; nothing measured")
@@ -474,7 +523,13 @@ class PALineTest:
             return
         samples = [(x[0], int(x[2])) for x in samples if t0 <= x[0] <= t1]
         mr = self.printer.lookup_object('motion_report')
-        dump = mr.trapqs.get('extruder')
+        tqs = getattr(mr, 'dtrapqs', None) or getattr(mr, 'trapqs', None) or {}
+        dump = tqs.get('extruder')
+        if dump is None:
+            record.update(result='error', reason='no extruder trapq in'
+                          ' motion_report')
+            self._finish(gcmd, s, record, samples, [], None)
+            return
         raw_moves, _ = dump.extract_trapq(t0, t1)
         moves = sorted((m.print_time, m.move_t, m.start_v, m.accel)
                        for m in raw_moves)

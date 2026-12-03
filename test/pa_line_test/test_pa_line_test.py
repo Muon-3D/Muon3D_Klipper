@@ -13,6 +13,9 @@ sample) whose printed PA is known, and with a synthetic first-order hot end:
 - ASA 255 C on the bed at mean 10 (b8 L10a): right way but on the floor.
 - A synthetic tau = 50 ms response is measured to within 2.5 ms.
 - The mode and material rules decide which PA is set and the log is written.
+- PA_TEST_BEGIN / PA_TEST_END end to end on fake Klipper objects, and no
+  failure inside them (a missing trapq, a broken collector) escapes: an
+  exception there would shut the printer down or end the print.
 
     python3 test/pa_line_test/test_pa_line_test.py
 """
@@ -237,6 +240,119 @@ def test_no_default_keeps_current():
     assert cmd == 'SET_PRESSURE_ADVANCE ADVANCE=0.0760', cmd
     assert rec['pa_source'] == 'unchanged'
 
+
+
+# --- the commands end to end, with fake Klipper objects -------------------
+class FakeCollector(object):
+    def __init__(self, samples, fail=False):
+        self.samples, self.fail, self.started = samples, fail, False
+
+    def start_collecting(self, min_time=None):
+        self.started = True
+
+    def collect_until(self, print_time=None):
+        if self.fail:
+            raise RuntimeError('collector broke')
+        return [(t, 0., c, 0) for t, c in self.samples], 0
+
+    def stop_collecting(self):
+        self.started = False
+        return [], 0
+
+
+class FakeMove(object):
+    def __init__(self, pt, mt, v0, ac):
+        self.print_time, self.move_t, self.start_v, self.accel = pt, mt, v0, ac
+
+
+class FakeDump(object):
+    def __init__(self, moves):
+        self.moves = moves
+
+    def extract_trapq(self, start, end):
+        return [FakeMove(*m) for m in self.moves], None
+
+
+class E2EPrinter(Printer):
+    command_error = RuntimeError
+
+    def __init__(self, samples, moves, attr='dtrapqs', fail=False):
+        Printer.__init__(self)
+        self.handlers = {}
+        self.gcode.register_command = (
+            lambda name, fn, desc=None: self.handlers.__setitem__(name, fn))
+        self.collector = FakeCollector(samples, fail)
+        self.t_end = samples[-1][0]
+        lc = types.SimpleNamespace(get_collector=lambda: self.collector)
+        self.probe = types.SimpleNamespace(
+            get_load_cell=lambda: lc,
+            get_press_direction=lambda zero=None: -1.)
+        es = types.SimpleNamespace(pressure_advance=0.076)
+        ext = types.SimpleNamespace(filament_area=AREA, extruder_stepper=es)
+        self.calls = 0
+
+        def lookahead(cb):
+            self.calls += 1
+            cb(0. if self.calls == 1 else self.t_end)
+        self.toolhead = types.SimpleNamespace(
+            register_lookahead_callback=lookahead, wait_moves=lambda: None,
+            get_extruder=lambda: ext)
+        self.mr = types.SimpleNamespace(**{attr: {'extruder': FakeDump(moves)}})
+
+    def lookup_object(self, name, default=None):
+        return {'gcode': self.gcode, 'toolhead': self.toolhead,
+                'load_cell_probe': self.probe,
+                'motion_report': self.mr}.get(name, default)
+
+
+def e2e(attr='dtrapqs', fail=False):
+    samples, moves, pdir, floor = fixture('petg_free_t24_purge2')
+    printer = E2EPrinter(samples, moves, attr, fail)
+    tmp = tempfile.mkdtemp()
+    t = pa.PALineTest(Config(printer, {'mode': 'shadow', 'log_dir': tmp,
+                                       'floor_counts': str(floor)}))
+    try:
+        begin = Gcmd({'MATERIAL': 'petg', 'DEFAULT_PA': '0.062'})
+        printer.handlers['PA_TEST_BEGIN'](begin)
+        end = Gcmd({})
+        printer.handlers['PA_TEST_END'](end)
+        files = os.listdir(tmp)
+        idx = []
+        if 'index.jsonl' in files:
+            idx = [json.loads(x) for x in
+                   open(os.path.join(tmp, 'index.jsonl')).read().splitlines()]
+        return printer, t, end, idx, files
+    finally:
+        shutil.rmtree(tmp)
+
+
+def test_e2e_shadow_measures_and_sets_default():
+    printer, t, end, idx, files = e2e()
+    assert printer.scripts[0] == 'SET_PRESSURE_ADVANCE ADVANCE=0.0010'
+    assert printer.scripts[-1] == 'SET_PRESSURE_ADVANCE ADVANCE=0.0620'
+    assert idx and idx[0]['result'] == 'passed', idx
+    assert abs(idx[0]['measured_pa'] - 0.061) < 0.004, idx[0]
+    assert any(f.endswith('.json.gz') for f in files), files
+    assert t.get_status(0.)['result'] == 'passed'
+
+
+def test_e2e_old_motion_report_name():
+    # Upstream Klipper later named it trapqs; either must work.
+    printer, t, end, idx, files = e2e(attr='trapqs')
+    assert idx and idx[0]['result'] == 'passed', idx
+
+
+def test_e2e_no_trapq_does_not_raise():
+    printer, t, end, idx, files = e2e(attr='nothing')
+    assert idx and idx[0]['result'] == 'error', idx
+    assert printer.scripts[-1] == 'SET_PRESSURE_ADVANCE ADVANCE=0.0620'
+
+
+def test_e2e_collector_failure_does_not_raise():
+    printer, t, end, idx, files = e2e(fail=True)
+    assert t.get_status(0.)['result'] == 'error'
+    assert printer.scripts[-1] == 'SET_PRESSURE_ADVANCE ADVANCE=0.0620'
+    assert 'error' in end.said[-1]
 
 if __name__ == '__main__':
     n = 0
