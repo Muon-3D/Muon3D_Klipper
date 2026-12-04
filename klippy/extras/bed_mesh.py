@@ -831,12 +831,11 @@ class BedMeshCalibrate:
         # Every probe that was taken, at its real X/Y: the fit's input
         fit_src = [list(p) for p in positions]
         extra = self.probe_mgr.get_extra_points()
-        if extra:
-            if len(positions) < len(extra):
-                raise self.gcode.error(
-                    "bed_mesh: invalid position list size, %d extra points"
-                    " but %d probes" % (len(extra), len(positions)))
-            positions = positions[:-len(extra)]
+        try:
+            positions, _extra_pos = self.probe_mgr.split_extra_results(
+                positions)
+        except BedMeshError as e:
+            raise self.gcode.error(str(e))
         base_points = self.probe_mgr.get_base_points()
         params = dict(self.mesh_config)
         params['min_x'] = min(base_points, key=lambda p: p[0])[0]
@@ -1130,6 +1129,10 @@ class ProbeManager:
         self.canceled_points = set()
         self.adjusted_points = {}
         self.extra_points = []
+        # Where the extra points sit in the standard path, and whether the
+        # last probe run put them at the end instead (rapid scan)
+        self.extra_path_indices = []
+        self.extras_at_end = False
         self.default_horizontal_move_z = config.getfloat("horizontal_move_z", 5.)
         self.no_go_traverse_z = config.getfloat(
             "no_go_traverse_z", self.default_horizontal_move_z, above=0.
@@ -1293,6 +1296,8 @@ class ProbeManager:
         if pprobe is not None:
             probe_name = pprobe.get_status(None).get("name", "")
             can_scan = probe_name.startswith("probe_eddy_current")
+        # The rapid scan visits the extra points after the grid
+        self.extras_at_end = method == "rapid_scan" and can_scan
         if method == "rapid_scan" and can_scan:
             self.rapid_scan_helper.perform_rapid_scan(gcmd)
         else:
@@ -1317,7 +1322,7 @@ class ProbeManager:
         return self.extra_points
 
     def _check_extra_points(self, extra_points):
-        # Extra points are probed after the grid and only feed the fit.
+        # Extra points are probed along the grid path and only feed the fit.
         # They must be somewhere the grid itself could be probed.
         mesh_min = self.orig_config["mesh_min"]
         mesh_max = self.orig_config["mesh_max"]
@@ -1530,10 +1535,62 @@ class ProbeManager:
                     path.append(sub_pt)
             else:
                 path.append(self.adjusted_points.get(idx, pt))
-        path.extend(self.extra_points)
+        path, self.extra_path_indices = self._insert_extra_points(path)
         if self.zref_mode == ZrefMode.PROBE:
             path.append(self.zero_ref_pos)
         return path
+
+    # A leg that crosses a no-go region is lifted to no_go_traverse_z and
+    # lowered again; count that as this much extra travel (mm) when
+    # placing extra points.  0.6 s of Z at 10 mm/s is ~240 mm at 400 mm/s.
+    NO_GO_LEG_COST = 100.
+
+    def _leg_cost(self, a, b):
+        d = math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2)
+        if self.no_go_regions and self.is_segment_in_no_go_region(a, b):
+            d += self.NO_GO_LEG_COST
+        return d
+
+    def _insert_extra_points(self, path):
+        # Each extra point goes where it adds the least travel to the
+        # grid path (cheapest insertion), so it is probed on the way
+        # instead of in a second pass at the end.
+        if not self.extra_points:
+            return path, []
+        path = [(tuple(pt), False) for pt in path]
+        for ept in self.extra_points:
+            ept = tuple(ept)
+            best_i = len(path)
+            best_cost = self._leg_cost(path[-1][0], ept) if path else 0.
+            for i in range(1, len(path)):
+                a, b = path[i - 1][0], path[i][0]
+                cost = (self._leg_cost(a, ept) + self._leg_cost(ept, b)
+                        - self._leg_cost(a, b))
+                if cost < best_cost - 1e-9:
+                    best_i, best_cost = i, cost
+            path.insert(best_i, (ept, True))
+        indices = [i for i, (_pt, is_extra) in enumerate(path) if is_extra]
+        return [pt for pt, _is_extra in path], indices
+
+    def split_extra_results(self, positions):
+        # positions: the probe results without the zero reference.
+        # Returns (grid results, extra point results).
+        n_extra = len(self.extra_points)
+        if not n_extra:
+            return positions, []
+        if len(positions) < n_extra:
+            raise BedMeshError(
+                "bed_mesh: %d extra points but only %d probe results"
+                % (n_extra, len(positions)))
+        if self.extras_at_end:
+            return positions[:-n_extra], positions[-n_extra:]
+        idx = set(self.extra_path_indices)
+        if len(idx) != n_extra or max(idx) >= len(positions):
+            raise BedMeshError(
+                "bed_mesh: probe results do not match the planned path")
+        grid = [p for i, p in enumerate(positions) if i not in idx]
+        extra = [p for i, p in enumerate(positions) if i in idx]
+        return grid, extra
 
     def iter_rapid_path(self):
         first_valid_idx = None

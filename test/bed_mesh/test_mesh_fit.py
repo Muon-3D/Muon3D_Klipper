@@ -135,6 +135,8 @@ def make_calibrate(tolerance=0., extra=(), resample=None, smoothing=0.):
     pm.canceled_points = set()
     pm.adjusted_points = {}
     pm.extra_points = []
+    pm.extra_path_indices = []
+    pm.extras_at_end = False
     pm.substitutes = collections.OrderedDict()
     pm.is_round = False
     pm.probe_helper = FakeProbeHelper()
@@ -207,12 +209,45 @@ class FinalizeTest(unittest.TestCase):
         self.assertGreater(abs(bed(70., 32.) - bed(70., 13.)), 0.2)
         self.assertLess(abs(m[0][1] - bed(70., 13.)), 0.03)
 
-    def test_extra_points_are_probed_last_and_feed_the_fit(self):
+    def test_extra_points_are_probed_on_the_way(self):
+        # Harry, 4 Dec 2026: probing them after the grid sent the head
+        # back across the bed. Each goes where it adds the least travel.
+        extra = [(40., 32.), (135., 13.), (87.5, 37.), (100., 150.)]
+        cal = make_calibrate(extra=extra)
+        pm = cal.probe_mgr
+        path = pm.probe_helper.points
+        self.assertEqual(len(path), 10 + 4)
+        self.assertEqual(sorted(path[i] for i in pm.extra_path_indices),
+                         sorted(extra))
+        grid = [p for i, p in enumerate(path)
+                if i not in pm.extra_path_indices]
+        self.assertEqual(grid, make_calibrate().probe_mgr.probe_helper.points)
+        self.assertNotEqual(path[-4:], extra)
+
+        def travel(pts):
+            return sum(pm._leg_cost(a, b) for a, b in zip(pts, pts[1:]))
+        self.assertLess(travel(path), travel(grid + extra) - 100.)
+        # (100, 150) sits on the way along the back row
+        i = path.index((100., 150.))
+        self.assertEqual(path[i - 1][1], 176.)
+
+    def test_extra_results_are_split_out_wherever_they_were_probed(self):
         extra = [(40., 13.), (135., 13.), (87.5, 37.)]
         cal = make_calibrate(extra=extra)
         path = cal.probe_mgr.probe_helper.points
-        self.assertEqual(path[-3:], extra)
-        self.assertEqual(len(path), 10 + 3)
+        pos = [Pos(x, y, bed(x, y)) for x, y in path]
+        grid, ext = cal.probe_mgr.split_extra_results(pos)
+        self.assertEqual([(p.bed_x, p.bed_y) for p in ext],
+                         [path[i] for i in cal.probe_mgr.extra_path_indices])
+        self.assertEqual(len(grid), 10)
+        # The rapid scan puts them at the end
+        cal.probe_mgr.extras_at_end = True
+        grid, ext = cal.probe_mgr.split_extra_results(pos)
+        self.assertEqual(ext, pos[-3:])
+
+    def test_extra_points_feed_the_fit(self):
+        extra = [(40., 13.), (135., 13.), (87.5, 37.)]
+        cal = make_calibrate(extra=extra)
         plain = run_mesh(make_calibrate()).get_probed_matrix()
         fitted = run_mesh(cal).get_probed_matrix()
         self.assertEqual(len(fitted), 3)

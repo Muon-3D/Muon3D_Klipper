@@ -403,7 +403,7 @@ On a Muon M1 with a 4x3 grid and the front notch as a no-go region, this
 took the mesh from 135 um RMS (614 um worst) off the bed to 24 um RMS
 (74 um worst), measured against 40x40 tap maps of the same bed.
 
-Extra points can be probed after the grid to add information where the
+Extra points can be probed with the grid to add information where the
 grid is thin, for example along the edge of a no-go region:
 
 ```
@@ -419,7 +419,8 @@ or for one calibration: `BED_MESH_CALIBRATE EXTRA_POINTS=40,13/135,13
 FIT_RESAMPLE_COUNT=12,9`. `EXTRA_POINTS=none` disables the configured
 points.
 
-- `extra_points`  _Default Value: None_  Points probed after the grid that only feed the fit.
+- `extra_points`  _Default Value: None_  Points that only feed the fit. Each is probed on the way, where it adds
+  the least travel to the grid path.
 
 - `fit_resample_count`  _Default Value: None (keep the probed grid)_  Saves the fitted surface on this grid instead of the probed grid, so
   extra points shape the whole mesh rather than only the nodes that were

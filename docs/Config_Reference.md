@@ -1201,8 +1201,9 @@ Visual Examples:
 #   fit (see below) at the node, not taken from the edge.
 #   The default is 0, which disables boundary snapping.
 #extra_points:
-#   Optional points (one "x, y" per line, or "x,y/x,y") probed after the
-#   grid. They are not mesh nodes: they only feed the surface fit that
+#   Optional points (one "x, y" per line, or "x,y/x,y") probed with the
+#   grid: each is put into the probe path where it adds the least travel
+#   (a leg across a no-go region counts as 100 mm more). They are not mesh nodes: they only feed the surface fit that
 #   fills nodes the grid could not probe, and, with fit_resample_count,
 #   the whole saved mesh. Each must lie inside mesh_min/mesh_max and
 #   outside every no_go_region and faulty_region. The default is none.
