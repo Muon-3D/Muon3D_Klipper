@@ -50,6 +50,10 @@ def make_probe_manager():
     pm.zref_mode = bed_mesh.ZrefMode.DISABLED
     pm.no_go_regions = [NOTCH]
     pm.no_go_boundary_tolerance = TOLERANCE
+    # test/klippy/bed_mesh_no_go_snap.cfg
+    pm.default_horizontal_move_z = 5.
+    pm.no_go_traverse_z = 6.
+    pm.no_go_route_clearance = 2.
     pm.faulty_regions = []
     pm.cfg_overshoot = OVERSHOOT
     pm.overshoot = OVERSHOOT

@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging, math, json, collections
-from . import probe
+from . import probe, bed_mesh_fit
 
 PROFILE_VERSION = 1
 PROFILE_OPTIONS = {
@@ -119,6 +119,27 @@ def parse_gcmd_pair(gcmd, name, minval=None, maxval=None):
             raise gcmd.error("Parameter '%s' must have a maximum of %d"
                              % (name, maxval))
     return pair
+
+# Parse "x,y/x,y/..." into a list of (x, y).  '/' separates the points
+# because ';' would start a G-code comment; a config value may also put one
+# point on each line.  An empty value or "none" gives no points.
+def parse_point_list(text):
+    text = text.strip()
+    if not text or text.lower() == "none":
+        return []
+    points = []
+    for item in text.replace('\n', '/').split('/'):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            vals = [float(v.strip()) for v in item.split(',')]
+        except ValueError:
+            vals = []
+        if len(vals) != 2:
+            raise ValueError("'%s' is not an x,y pair" % (item,))
+        points.append((vals[0], vals[1]))
+    return points
 
 # retrieve comma separated coordinate from a g-code command
 def parse_gcmd_coord(gcmd, name):
@@ -423,7 +444,7 @@ class BedMeshCalibrate:
         try:
             self.probe_mgr.generate_points(
                 self.mesh_config, self.mesh_min, self.mesh_max,
-                self.radius, self.origin
+                self.radius, self.origin, extra_points=self.extra_points
             )
         except BedMeshError as e:
             raise config.error(str(e))
@@ -476,6 +497,11 @@ class BedMeshCalibrate:
                 opt = adjusted[i]
                 print_func("%d adjusted to (%.2f, %.2f)"
                            % (i, opt[0], opt[1]))
+        extra = self.probe_mgr.get_extra_points()
+        if extra:
+            print_func("bed_mesh: extra points (fit only)")
+            for pt in extra:
+                print_func("  (%.2f, %.2f)" % (pt[0], pt[1]))
     def _init_mesh_config(self, config):
         mesh_cfg = self.mesh_config
         orig_cfg = self.orig_config
@@ -513,6 +539,29 @@ class BedMeshCalibrate:
         orig_cfg['tension'] = mesh_cfg['tension'] = config.getfloat(
             'bicubic_tension', .2, minval=0., maxval=2.)
         self._verify_algorithm(config.error)
+        # Scattered-point fit (bed_mesh_fit.py).  A grid node that was not
+        # probed where it sits is read off a thin-plate spline through every
+        # probe at its real X/Y.
+        self.fit_smoothing = config.getfloat('fit_smoothing', 0., minval=0.)
+        resample = config.getintlist('fit_resample_count', None)
+        if resample is not None:
+            resample = tuple(resample)
+            if len(resample) == 1:
+                resample = (resample[0], resample[0])
+            if len(resample) != 2 or min(resample) < 3:
+                raise config.error(
+                    "bed_mesh: fit_resample_count must be one or two"
+                    " values of at least 3")
+            if min(resample) < 4 and max(resample) > 6:
+                raise config.error(
+                    "bed_mesh: fit_resample_count cannot have 3 on one"
+                    " axis and more than 6 on the other")
+        orig_cfg['fit_resample'] = self.fit_resample = resample
+        try:
+            extra = parse_point_list(config.get('extra_points', ''))
+        except ValueError as e:
+            raise config.error("bed_mesh: extra_points: %s" % (e,))
+        orig_cfg['extra_points'] = self.extra_points = extra
     def _verify_algorithm(self, error):
         params = self.mesh_config
         x_pps = params['mesh_x_pps']
@@ -665,6 +714,8 @@ class BedMeshCalibrate:
         self.origin = self.orig_config['origin']
         self.mesh_min = self.orig_config['mesh_min']
         self.mesh_max = self.orig_config['mesh_max']
+        self.fit_resample = self.orig_config['fit_resample']
+        self.extra_points = self.orig_config['extra_points']
         for key in list(self.mesh_config.keys()):
             self.mesh_config[key] = self.orig_config[key]
 
@@ -708,6 +759,19 @@ class BedMeshCalibrate:
             self.mesh_config['algo'] = gcmd.get('ALGORITHM').strip().lower()
             need_cfg_update = True
 
+        if "EXTRA_POINTS" in params:
+            try:
+                self.extra_points = parse_point_list(gcmd.get('EXTRA_POINTS'))
+            except ValueError as e:
+                raise gcmd.error("bed_mesh: EXTRA_POINTS: %s" % (e,))
+        if "FIT_RESAMPLE_COUNT" in params:
+            val = gcmd.get('FIT_RESAMPLE_COUNT').strip().lower()
+            if val in ('0', 'none'):
+                self.fit_resample = None
+            else:
+                self.fit_resample = tuple(parse_gcmd_pair(
+                    gcmd, 'FIT_RESAMPLE_COUNT', minval=3))
+
         need_cfg_update |= self.set_adaptive_mesh(gcmd)
         probe_method = gcmd.get("METHOD", "automatic")
 
@@ -715,7 +779,8 @@ class BedMeshCalibrate:
             self._verify_algorithm(gcmd.error)
             self.probe_mgr.generate_points(
                 self.mesh_config, self.mesh_min, self.mesh_max,
-                self.radius, self.origin, probe_method
+                self.radius, self.origin, probe_method,
+                self.extra_points
             )
             msg = "\n".join(["%s: %s" % (k, v)
                              for k, v in self.mesh_config.items()])
@@ -723,7 +788,8 @@ class BedMeshCalibrate:
         else:
             self.probe_mgr.generate_points(
                 self.mesh_config, self.mesh_min, self.mesh_max,
-                self.radius, self.origin, probe_method
+                self.radius, self.origin, probe_method,
+                self.extra_points
             )
     def dump_calibration(self, gcmd=None):
         if gcmd is not None and gcmd.get_command_parameters():
@@ -762,6 +828,14 @@ class BedMeshCalibrate:
                 % (ref_pos[0], ref_pos[1], ref_pos[2])
             )
             z_offset = ref_pos[2]
+        # Every probe that was taken, at its real X/Y: the fit's input
+        fit_src = [list(p) for p in positions]
+        extra = self.probe_mgr.get_extra_points()
+        try:
+            positions, _extra_pos = self.probe_mgr.split_extra_results(
+                positions)
+        except BedMeshError as e:
+            raise self.gcode.error(str(e))
         base_points = self.probe_mgr.get_base_points()
         params = dict(self.mesh_config)
         params['min_x'] = min(base_points, key=lambda p: p[0])[0]
@@ -814,7 +888,16 @@ class BedMeshCalibrate:
                 "probed count: %d"
                 % (len(base_points), len(positions))
             )
-        if canceled:
+        adjusted = self.probe_mgr.get_adjusted_points()
+        # Nodes whose value was not probed at the node itself
+        estimated = set(canceled) | set(adjusted) | set(substitutes)
+        surface = None
+        if estimated or extra or self.fit_resample is not None:
+            surface = self._fit_surface(fit_src, z_offset)
+        if surface is not None:
+            self._fill_from_surface(corrected_pts, base_points, estimated,
+                                    surface, z_offset)
+        elif canceled:
             self._populate_canceled_points(corrected_pts, canceled, z_offset)
         positions = corrected_pts
 
@@ -830,10 +913,12 @@ class BedMeshCalibrate:
         probed_matrix = []
         row = []
         prev_pos = base_points[0]
-        adjusted = self.probe_mgr.get_adjusted_points()
         for i, (pos, result) in enumerate(zip(base_points, positions)):
             # Compare against where the probe was sent, not the grid point
             offset_pos = adjusted.get(i, pos)[:2]
+            if i in estimated and surface is not None:
+                # read off the fit at the grid node itself
+                offset_pos = pos[:2]
             if (
                 not isclose(offset_pos[0], result[0], abs_tol=.5) or
                 not isclose(offset_pos[1], result[1], abs_tol=.5)
@@ -891,6 +976,14 @@ class BedMeshCalibrate:
                         "Probed table length: %d Probed Table:\n%s") %
                     (len(probed_matrix), str(probed_matrix)))
 
+        if surface is not None and self.fit_resample is not None:
+            if self.radius is not None:
+                logging.info("bed_mesh: fit_resample_count is ignored on a"
+                             " round bed")
+            else:
+                params, probed_matrix = self._resample_surface(
+                    params, surface, z_offset)
+
         z_mesh = ZMesh(params, self._profile_name)
         try:
             z_mesh.build_mesh(probed_matrix)
@@ -906,6 +999,67 @@ class BedMeshCalibrate:
         self.gcode.respond_info("Mesh Bed Leveling Complete")
         if self._profile_name is not None:
             self.bedmesh.save_profile(self._profile_name)
+
+    def _fit_surface(self, fit_src, z_offset):
+        try:
+            surface = bed_mesh_fit.ThinPlateSpline(
+                fit_src, smoothing=self.fit_smoothing)
+        except bed_mesh_fit.FitError as e:
+            logging.info("bed_mesh: surface fit failed (%s), falling back"
+                         " to nearest-point estimates" % (e,))
+            return None
+        c, gx, gy = surface.plane()
+        res = [abs(r) for r in surface.residuals()]
+        logging.info(
+            "bed_mesh: surface fit through %d probes: plane tilt"
+            " x %.4f mm/100mm, y %.4f mm/100mm, smoothing %g,"
+            " max residual %.4f mm"
+            % (len(surface.points), gx * 100., gy * 100.,
+               self.fit_smoothing, max(res) if res else 0.))
+        return surface
+
+    def _fill_from_surface(self, corrected_pts, base_points, estimated,
+                           surface, z_offset):
+        # A snapped or substituted node holds where it was probed; the fit
+        # is read at the grid node itself.
+        for idx in sorted(estimated):
+            x, y = base_points[idx][:2]
+            was = corrected_pts[idx][2]
+            z_val = surface(x, y)
+            corrected_pts[idx] = [x, y, z_val]
+            logging.info(
+                "bed_mesh: node %d (%.2f, %.2f) read off the surface fit:"
+                " %.6f, w/ z_offset %.6f (nearest probe %.1f mm%s)"
+                % (idx, x, y, z_val, z_val - z_offset,
+                   surface.nearest_distance(x, y),
+                   "" if was is None else ", was %.6f" % (was,)))
+
+    def _resample_surface(self, params, surface, z_offset):
+        nx, ny = self.fit_resample
+        params = dict(params)
+        params['x_count'] = nx
+        params['y_count'] = ny
+        algo = params['algo']
+        if algo != 'direct':
+            if min(nx, ny) >= 4:
+                algo = 'bicubic'
+            elif max(nx, ny) <= 6:
+                algo = 'lagrange'
+            else:
+                raise self.gcode.error(
+                    "bed_mesh: fit_resample_count %d,%d cannot be"
+                    " interpolated: use at least 4 on both axes, or at"
+                    " most 6" % (nx, ny))
+        params['algo'] = algo
+        xs = [params['min_x'] + (params['max_x'] - params['min_x'])
+              * i / (nx - 1) for i in range(nx)]
+        ys = [params['min_y'] + (params['max_y'] - params['min_y'])
+              * j / (ny - 1) for j in range(ny)]
+        matrix = [[z - z_offset for z in row]
+                  for row in surface.sample_grid(xs, ys)]
+        logging.info("bed_mesh: mesh resampled from the surface fit on a"
+                     " %dx%d grid (%s)" % (nx, ny, algo))
+        return params, matrix
 
     def _estimate_point_z(self, target, src_points):
         dists = []
@@ -974,12 +1128,23 @@ class ProbeManager:
         self.no_go_regions = []
         self.canceled_points = set()
         self.adjusted_points = {}
+        self.extra_points = []
+        # Where the extra points sit in the standard path, and whether the
+        # last probe run put them at the end instead (rapid scan)
+        self.extra_path_indices = []
+        self.extras_at_end = False
         self.default_horizontal_move_z = config.getfloat("horizontal_move_z", 5.)
         self.no_go_traverse_z = config.getfloat(
             "no_go_traverse_z", self.default_horizontal_move_z, above=0.
         )
         self.no_go_boundary_tolerance = config.getfloat(
             "no_go_boundary_tolerance", 0., minval=0.
+        )
+        # Travel that would cross a no-go region goes round its corners at
+        # horizontal_move_z, this far outside them (mm), instead of lifting
+        # over it.  0 always lifts.
+        self.no_go_route_clearance = config.getfloat(
+            "no_go_route_clearance", 2., minval=0.
         )
         self.overshoot = self.cfg_overshoot
         self.zero_ref_pos = config.getfloatlist(
@@ -1113,6 +1278,59 @@ class ProbeManager:
     def get_no_go_traverse_z(self):
         return self.no_go_traverse_z
 
+    def _route_corners(self):
+        # Waypoints just outside each no-go region's corners, inside the
+        # configured mesh area (the area the probe may travel over)
+        clr = getattr(self, "no_go_route_clearance", 0.)
+        if clr <= 0. or self.orig_config.get("radius") is not None:
+            return []
+        mesh_min = self.orig_config["mesh_min"]
+        mesh_max = self.orig_config["mesh_max"]
+        corners = []
+        for (x0, y0), (x1, y1) in self.no_go_regions:
+            for cx, cy in ((x0 - clr, y0 - clr), (x1 + clr, y0 - clr),
+                           (x0 - clr, y1 + clr), (x1 + clr, y1 + clr)):
+                pt = (cx, cy)
+                if (within(pt, mesh_min, mesh_max, tol=1e-6)
+                        and not self._is_point_in_no_go_region(pt)):
+                    corners.append(pt)
+        return corners
+
+    def route_around_no_go(self, start, end):
+        # Shortest way from start to end at travel height that keeps out
+        # of every no-go region, through one or two corner waypoints.
+        # Returns the waypoints ([] for a straight leg) and the length,
+        # or (None, None) if there is no such way.
+        start = (start[0], start[1])
+        end = (end[0], end[1])
+        straight = math.sqrt((start[0] - end[0]) ** 2
+                             + (start[1] - end[1]) ** 2)
+        if not self.is_segment_in_no_go_region(start, end):
+            return [], straight
+
+        def clear(a, b):
+            return not self.is_segment_in_no_go_region(a, b)
+
+        def dist(a, b):
+            return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2)
+        corners = self._route_corners()
+        best = (None, None)
+        from_start = [c for c in corners if clear(start, c)]
+        to_end = set(c for c in corners if clear(c, end))
+        for c1 in from_start:
+            d1 = dist(start, c1)
+            if c1 in to_end:
+                d = d1 + dist(c1, end)
+                if best[1] is None or d < best[1]:
+                    best = ([c1], d)
+            for c2 in to_end:
+                if c2 == c1 or not clear(c1, c2):
+                    continue
+                d = d1 + dist(c1, c2) + dist(c2, end)
+                if best[1] is None or d < best[1]:
+                    best = ([c1, c2], d)
+        return best
+
     def _move_to_next_probe(self, curpos, nextpos, speed, hmove_z, lift_speed):
         if not self.no_go_regions:
             return False
@@ -1124,6 +1342,23 @@ class ProbeManager:
         if not self.is_segment_in_no_go_region(start, end):
             return False
         toolhead = self.printer.lookup_object("toolhead")
+        waypoints, _length = self.route_around_no_go(start, end)
+        if waypoints:
+            # Round the region at travel height.  A head still below it
+            # (ZLEAD/LIFTLAST) reaches it within the first 10 mm of the
+            # first leg, as ZLEAD's default lead does.
+            first = waypoints[0]
+            if curpos[2] < hmove_z - 1e-6:
+                dx, dy = first[0] - start[0], first[1] - start[1]
+                d = math.sqrt(dx * dx + dy * dy)
+                if d > 10.:
+                    f = 10. / d
+                    toolhead.manual_move(
+                        [start[0] + dx * f, start[1] + dy * f, hmove_z], speed)
+            for wp in waypoints:
+                toolhead.manual_move([wp[0], wp[1], hmove_z], speed)
+            toolhead.manual_move(nextpos, speed)
+            return True
         if curpos[2] < traverse_z - 1e-6:
             toolhead.manual_move([None, None, traverse_z], lift_speed)
         toolhead.manual_move(nextpos, speed)
@@ -1137,6 +1372,8 @@ class ProbeManager:
         if pprobe is not None:
             probe_name = pprobe.get_status(None).get("name", "")
             can_scan = probe_name.startswith("probe_eddy_current")
+        # The rapid scan visits the extra points after the grid
+        self.extras_at_end = method == "rapid_scan" and can_scan
         if method == "rapid_scan" and can_scan:
             self.rapid_scan_helper.perform_rapid_scan(gcmd)
         else:
@@ -1157,9 +1394,40 @@ class ProbeManager:
     def get_adjusted_points(self):
         return self.adjusted_points
 
+    def get_extra_points(self):
+        return self.extra_points
+
+    def _check_extra_points(self, extra_points):
+        # Extra points are probed along the grid path and only feed the fit.
+        # They must be somewhere the grid itself could be probed.
+        mesh_min = self.orig_config["mesh_min"]
+        mesh_max = self.orig_config["mesh_max"]
+        radius = self.orig_config["radius"]
+        origin = self.orig_config["origin"]
+        checked = []
+        for pt in extra_points:
+            pt = (float(pt[0]), float(pt[1]))
+            if not self._within_active_mesh_bounds(
+                pt, mesh_min, mesh_max, radius, origin
+            ):
+                raise BedMeshError(
+                    "bed_mesh: extra point (%.2f, %.2f) is outside the"
+                    " configured mesh area" % pt)
+            if self._is_point_in_no_go_region(pt):
+                raise BedMeshError(
+                    "bed_mesh: extra point (%.2f, %.2f) is inside a"
+                    " no_go_region" % pt)
+            for min_c, max_c in self.faulty_regions:
+                if within(pt, min_c, max_c, tol=.00001):
+                    raise BedMeshError(
+                        "bed_mesh: extra point (%.2f, %.2f) is inside a"
+                        " faulty_region" % pt)
+            checked.append(pt)
+        return checked
+
     def generate_points(
         self, mesh_config, mesh_min, mesh_max, radius, origin,
-        probe_method="automatic"
+        probe_method="automatic", extra_points=()
     ):
         x_cnt = mesh_config['x_count']
         y_cnt = mesh_config['y_count']
@@ -1220,6 +1488,7 @@ class ProbeManager:
             mesh_bound_max = (origin[0] + max_x, origin[1] + max_y)
         self.canceled_points.clear()
         self.adjusted_points.clear()
+        self.extra_points = self._check_extra_points(extra_points)
         for i, coord in enumerate(self.base_points):
             region = self._get_point_no_go_region(coord)
             if region is None:
@@ -1342,9 +1611,108 @@ class ProbeManager:
                     path.append(sub_pt)
             else:
                 path.append(self.adjusted_points.get(idx, pt))
+        path, self.extra_path_indices = self._insert_extra_points(path)
         if self.zref_mode == ZrefMode.PROBE:
             path.append(self.zero_ref_pos)
         return path
+
+    # A leg that crosses a no-go region is lifted to no_go_traverse_z and
+    # lowered again; count that as this much extra travel (mm) when
+    # placing extra points.  0.6 s of Z at 10 mm/s is ~240 mm at 400 mm/s.
+    NO_GO_LEG_COST = 100.
+
+    def _leg_cost(self, a, b):
+        d = math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2)
+        if (not self.no_go_regions
+                or not self.is_segment_in_no_go_region(a, b)):
+            return d
+        if self.no_go_traverse_z <= self.default_horizontal_move_z + 1e-6:
+            return d
+        _wps, routed = self.route_around_no_go(a, b)
+        if routed is not None:
+            return routed
+        return d + self.NO_GO_LEG_COST
+
+    def _insert_extra_points(self, path):
+        # Each extra point goes where it adds the least travel to the
+        # grid path (cheapest insertion), so it is probed on the way
+        # instead of in a second pass at the end.  Then each is taken out
+        # and put back in its best place until none moves (relocation),
+        # which lets points next to each other end up in one run.
+        # Distances are the routed ones (round no-go regions), so a leg
+        # that clips a region costs what the head will really travel.
+        if not self.extra_points:
+            return path, []
+        cache = {}
+
+        def cost(a, b):
+            key = (a, b)
+            if key not in cache:
+                cache[key] = self._leg_cost(a, b)
+            return cache[key]
+
+        def best_slot(nodes, ept):
+            # (cost, index) of the cheapest place for ept in nodes
+            best = (cost(nodes[-1][0], ept), len(nodes))
+            for i in range(1, len(nodes)):
+                a, b = nodes[i - 1][0], nodes[i][0]
+                c = cost(a, ept) + cost(ept, b) - cost(a, b)
+                if c < best[0] - 1e-9:
+                    best = (c, i)
+            return best
+
+        def removal_gain(nodes, i):
+            a = nodes[i - 1][0]
+            pt = nodes[i][0]
+            if i + 1 < len(nodes):
+                b = nodes[i + 1][0]
+                return cost(a, pt) + cost(pt, b) - cost(a, b)
+            return cost(a, pt)
+        nodes = [(tuple(pt), False) for pt in path]
+        for ept in self.extra_points:
+            ept = tuple(ept)
+            if not nodes:
+                nodes.append((ept, True))
+                continue
+            _c, i = best_slot(nodes, ept)
+            nodes.insert(i, (ept, True))
+        for _pass in range(20):
+            moved = False
+            for i in range(1, len(nodes)):
+                if not nodes[i][1]:
+                    continue
+                gain = removal_gain(nodes, i)
+                item = nodes.pop(i)
+                c, j = best_slot(nodes, item[0])
+                if c < gain - 1e-6:
+                    nodes.insert(j, item)
+                    moved = True
+                    break
+                nodes.insert(i, item)
+            if not moved:
+                break
+        indices = [i for i, (_pt, is_extra) in enumerate(nodes) if is_extra]
+        return [pt for pt, _is_extra in nodes], indices
+
+    def split_extra_results(self, positions):
+        # positions: the probe results without the zero reference.
+        # Returns (grid results, extra point results).
+        n_extra = len(self.extra_points)
+        if not n_extra:
+            return positions, []
+        if len(positions) < n_extra:
+            raise BedMeshError(
+                "bed_mesh: %d extra points but only %d probe results"
+                % (n_extra, len(positions)))
+        if self.extras_at_end:
+            return positions[:-n_extra], positions[-n_extra:]
+        idx = set(self.extra_path_indices)
+        if len(idx) != n_extra or max(idx) >= len(positions):
+            raise BedMeshError(
+                "bed_mesh: probe results do not match the planned path")
+        grid = [p for i, p in enumerate(positions) if i not in idx]
+        extra = [p for i, p in enumerate(positions) if i in idx]
+        return grid, extra
 
     def iter_rapid_path(self):
         first_valid_idx = None
@@ -1396,6 +1764,9 @@ class ProbeManager:
                 last_mv_pt = mv_pt
             last_base_pt = pt
             ascnd_x ^= dir_change
+        for ept in self.extra_points:
+            yield ept, True
+            last_mv_pt = ept
         if self.zref_mode == ZrefMode.PROBE:
             if self.overshoot:
                 ovs = min(4, self.overshoot)
