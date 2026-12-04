@@ -1197,9 +1197,26 @@ Visual Examples:
 #   region but is within this distance from the nearest no-go boundary,
 #   it will be moved to that boundary instead of being canceled. If the
 #   snapped point is outside active mesh bounds, it is canceled. Only
-#   the probe is moved: the result is stored at the point's place in the
-#   mesh grid.
+#   the probe is moved: the grid node's value is read off the surface
+#   fit (see below) at the node, not taken from the edge.
 #   The default is 0, which disables boundary snapping.
+#extra_points:
+#   Optional points (one "x, y" per line, or "x,y/x,y") probed after the
+#   grid. They are not mesh nodes: they only feed the surface fit that
+#   fills nodes the grid could not probe, and, with fit_resample_count,
+#   the whole saved mesh. Each must lie inside mesh_min/mesh_max and
+#   outside every no_go_region and faulty_region. The default is none.
+#fit_resample_count:
+#   Optional grid size (x, y, or one value for both) on which the surface
+#   fit is saved as the mesh instead of the probed grid. Use it with
+#   extra_points, which otherwise only change nodes that were not
+#   probed. 3 on one axis cannot be combined with more than 6 on the
+#   other. The default is unset: the probed grid is kept.
+#fit_smoothing:
+#   Optional smoothing of the surface fit. 0 (the default) passes the
+#   surface exactly through every probe; a small value such as 0.001
+#   lets it pass near them instead, which damps probe noise between
+#   points that are close together.
 #adaptive_margin:
 #   An optional margin (in mm) to be added around the bed area used by
 #   the defined print objects when generating an adaptive mesh.

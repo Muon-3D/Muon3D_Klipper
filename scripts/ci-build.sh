@@ -304,6 +304,12 @@ start_test bed_mesh_no_go_snap "Test bed_mesh no-go snapping keeps the grid"
 $PYTHON test/bed_mesh/test_no_go_snap.py
 finish_test bed_mesh_no_go_snap "Test bed_mesh no-go snapping keeps the grid"
 
+# MUON: nodes the grid could not probe come from a surface fit through
+# every probe; extra points and resampling.
+start_test bed_mesh_fit "Test bed_mesh surface fit"
+$PYTHON test/bed_mesh/test_mesh_fit.py
+finish_test bed_mesh_fit "Test bed_mesh surface fit"
+
 # MUON: the Python 2 tests are removed. This fork is Python 3 only -- the
 # image builds klippy into a `python3 -m venv` and klippy carries 36
 # f-strings across 12 files, which Python 2 cannot parse at all. The tests

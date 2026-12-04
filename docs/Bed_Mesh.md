@@ -388,6 +388,46 @@ no_go_region_1_max: 150, 120
   boundary instead of being canceled. If the snapped point is outside the
   active mesh bounds it is canceled.
 
+### Surface Fit, Extra Points and Resampling
+
+A grid node that was not probed where it sits (canceled by a no-go region,
+snapped to a no-go boundary, or replaced by faulty-region samples) gets its
+value from a thin-plate spline fitted through every probe at the X/Y where
+it was actually taken. The spline is a plane (the bed tilt) plus the
+smoothest bend that passes through the probes; away from the probes it
+continues the plane. Probed nodes keep their measured values. If the fit
+cannot be made (fewer than 3 probes, or all on one line), dropped nodes
+fall back to an average of the 4 nearest probes.
+
+On a Muon M1 with a 4x3 grid and the front notch as a no-go region, this
+took the mesh from 135 um RMS (614 um worst) off the bed to 24 um RMS
+(74 um worst), measured against 40x40 tap maps of the same bed.
+
+Extra points can be probed after the grid to add information where the
+grid is thin, for example along the edge of a no-go region:
+
+```
+[bed_mesh]
+extra_points:
+  40, 13
+  135, 13
+  87.5, 37
+fit_resample_count: 12, 9
+```
+
+or for one calibration: `BED_MESH_CALIBRATE EXTRA_POINTS=40,13/135,13
+FIT_RESAMPLE_COUNT=12,9`. `EXTRA_POINTS=none` disables the configured
+points.
+
+- `extra_points`  _Default Value: None_  Points probed after the grid that only feed the fit.
+
+- `fit_resample_count`  _Default Value: None (keep the probed grid)_  Saves the fitted surface on this grid instead of the probed grid, so
+  extra points shape the whole mesh rather than only the nodes that were
+  not probed. The saved profile then has this many points.
+
+- `fit_smoothing`  _Default Value: 0 (pass through every probe)_  A small value (around 0.001) lets the fit pass near rather than through
+  the probes.
+
 ### Adaptive Meshes
 
 Adaptive bed meshing is a way to speed up the bed mesh generation by only probing

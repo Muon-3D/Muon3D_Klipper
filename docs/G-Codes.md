@@ -190,6 +190,11 @@ Muon additions: `ZLEAD=<mm>` (requires `LIFTLAST=1`, see PROBE) folds the
 lift to `horizontal_move_z` into the first `ZLEAD` mm of each travel
 between points instead of lifting first; legs that cross a no-go region
 are unchanged.
+`EXTRA_POINTS=<x,y/x,y/...>` probes these points after the grid for the
+surface fit (overrides `extra_points`; `none` probes none), and
+`FIT_RESAMPLE_COUNT=<x,y>` saves the fitted surface on that grid
+(overrides `fit_resample_count`; `none` keeps the probed grid). See
+[Bed Mesh](Bed_Mesh.md#surface-fit-extra-points-and-resampling).
 
 #### BED_MESH_OUTPUT
 `BED_MESH_OUTPUT PGP=[<0:1>]`: This command outputs the current probed
