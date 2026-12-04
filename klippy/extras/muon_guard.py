@@ -208,6 +208,12 @@ class MuonGuard:
                                                    above=0.))
         self.max_probe_z_offset = config.getfloat('max_probe_z_offset', 2.,
                                                   above=0.)
+        # False switches the client allowlist off: every command a client
+        # sends runs, and only the state limits in _check_state still hold
+        # (offsets, a bad saved Z offset, the idle-only reads). The rules
+        # are still parsed, so a bad entry is still a config error. Off is
+        # for development only: it must be True before production.
+        self.enforce_allowlist = config.getboolean('enforce_allowlist', True)
         entries = config.getlist('client_allow', sep='\n')
         self.rules = parse_allowlist(entries, self.printer.config_error)
         self.refused = 0
@@ -247,6 +253,11 @@ class MuonGuard:
             if first in FREE_TEXT_COMMANDS:
                 name = first
         rules = self.rules.get(name)
+        if not self.enforce_allowlist:
+            params = {}
+            if name == 'SET_GCODE_OFFSET':
+                params = self._params(name, gcmd)
+            return self._check_state(name, params)
         if rules is None:
             # Nothing is registered under this name, so nothing will run:
             # the dispatcher only says "Unknown command". Refusing it would
@@ -258,19 +269,21 @@ class MuonGuard:
             return False, "'%s' is not on the client allowlist" % (name,)
         if any(r['open'] and not r['cons'] for r in rules):
             return self._check_state(name, {})
-        if self.gcode.is_traditional_gcode(name):
-            # the dispatcher also lists the command's own letter and
-            # number (G28 -> {'G': '28'}) among the parameters
-            params = dict((k, v) for k, v
-                          in gcmd.get_command_parameters().items()
-                          if not (k == name[0] and v == name[1:]))
-        else:
-            gcmd = self.gcode._get_extended_params(gcmd)
-            params = gcmd.get_command_parameters()
+        params = self._params(name, gcmd)
         if any(rule_matches(r, params, self._limit) for r in rules):
             return self._check_state(name, params)
         return False, ("'%s' is on the client allowlist only with limited "
                        "parameters, and these are not among them" % (name,))
+
+    def _params(self, name, gcmd):
+        if self.gcode.is_traditional_gcode(name):
+            # the dispatcher also lists the command's own letter and
+            # number (G28 -> {'G': '28'}) among the parameters
+            return dict((k, v) for k, v
+                        in gcmd.get_command_parameters().items()
+                        if not (k == name[0] and v == name[1:]))
+        gcmd = self.gcode._get_extended_params(gcmd)
+        return gcmd.get_command_parameters()
 
     def _limit(self, name):
         # A live limit from the printer config, e.g. the extruder max_temp.
@@ -349,6 +362,9 @@ class MuonGuard:
                         gcmd.get_commandline(), why)
         if why.startswith('Saved Z offset'):
             raise gcmd.error(why)
+        if not self.enforce_allowlist:
+            raise gcmd.error("Refused: %s. Turn on dev mode at the printer "
+                             "to run it." % (why,))
         raise gcmd.error(
             "Refused: %s. Dev mode is off, so a client may only start the "
             "commands on the printer's allowlist. Turn on dev mode at the "
@@ -357,6 +373,7 @@ class MuonGuard:
     def get_status(self, eventtime):
         on, why = self._dev_mode()
         return {'dev_mode': on, 'reason': why, 'enforcing': not on,
+                'allowlist_enforced': self.enforce_allowlist and not on,
                 'refused': self.refused, 'last_refusal': self.last_refusal}
 
 

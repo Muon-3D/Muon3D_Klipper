@@ -224,6 +224,11 @@ class FakeConfig:
     def getfloat(self, name, default=configfile.sentinel, minval=None,
                  maxval=None, above=None):
         return float(self.get(name, default))
+    def getboolean(self, name, default=configfile.sentinel):
+        value = self.get(name, default)
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ('1', 'true', 'yes', 'on')
     def getlist(self, name, default=configfile.sentinel, sep=',',
                 count=None):
         value = self.get(name, default)
@@ -586,6 +591,27 @@ def test_client_refused():
               % (cmd, err))
         check(rig.calls == [],
               "refused command never reaches its handler: %s" % cmd)
+
+
+def test_allowlist_switched_off():
+    # enforce_allowlist: False (development only) lets every client command
+    # through, and still holds the state limits.
+    rig = Rig(values={'enforce_allowlist': False})
+    st = rig.guard.get_status(0.)
+    check(st['allowlist_enforced'] is False,
+          "status: allowlist_enforced False when switched off")
+    for cmd in MUST_REFUSE:
+        if cmd.startswith('SET_GCODE_OFFSET'):
+            continue    # past the offset limit: a state limit, below
+        rig.calls[:] = []
+        err = rig.client(cmd)
+        check(err is None and rig.calls,
+              "allowlist off: %s runs: %r" % (cmd, err))
+    err = rig.client('SET_GCODE_OFFSET Z=5')
+    check(err is not None and 'offset' in err,
+          "allowlist off: the Z offset limit still holds: %r" % (err,))
+    check(Rig().guard.get_status(0.)['allowlist_enforced'] is True,
+          "the default enforces the allowlist")
 
 
 def test_other_client_doors():
