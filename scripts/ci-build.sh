@@ -218,6 +218,8 @@ $PYTHON test/load_cell_probe/test_mcutare_stale_zero.py
 # FILAMENT_GRAB: the load cell stops the insert flow's filament grab
 $PYTHON test/filament_grab/test_filament_grab.py
 $PYTHON test/filament_grab/test_extruder_homing_session.py
+# PA_TEST_BEGIN/END: PA from the load cell on the start G-code's lanes
+$PYTHON test/pa_line_test/test_pa_line_test.py
 $PYTHON test/homing_abort/test_homing_abort.py
 $PYTHON test/homing_abort/test_search_cap.py
 $PYTHON test/homing_abort/test_toolhead_disconnect.py
