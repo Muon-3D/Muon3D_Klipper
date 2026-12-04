@@ -53,6 +53,7 @@ STUBS = {
     ('save_variables', 'filename'): 'empty',
     ('hotend_fan_latch', 'state_file'): 'parent',
     ('muon_guard', 'dev_config_path'): 'empty',
+    ('pa_line_test', 'log_dir'): 'dir',
 }
 # Absolute paths klippy never opens in batch mode (no serial port). An
 # openocd_config under /opt/klipper must still exist in this repo.
