@@ -422,7 +422,8 @@ class PALineTest:
         default_pa = gcmd.get_float('DEFAULT_PA', None, minval=0.)
         mode = gcmd.get('MODE', self.mode).lower()
         if mode not in ('off', 'shadow', 'apply'):
-            gcmd.respond_info("PA test: unknown MODE %s, using shadow" % (mode,))
+            gcmd.respond_info("PA test: unknown MODE %s, using shadow"
+                              % (mode,))
             mode = 'shadow'
         s = {'material': material, 'default_pa': default_pa, 'mode': mode,
              'kind': gcmd.get('KIND', 'bed').lower(),

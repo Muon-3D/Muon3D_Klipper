@@ -1,4 +1,4 @@
-"""PA_TEST_BEGIN / PA_TEST_END (klippy/extras/pa_line_test.py), without a printer.
+"""PA_TEST_BEGIN / PA_TEST_END (klippy/extras/pa_line_test.py), no printer.
 
 The module measures the PA test lanes of the M1 start G-code from the load
 cell samples and the commanded extruder moves.  These tests drive its
