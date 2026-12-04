@@ -224,6 +224,11 @@ class FakeConfig:
     def getfloat(self, name, default=configfile.sentinel, minval=None,
                  maxval=None, above=None):
         return float(self.get(name, default))
+    def getboolean(self, name, default=configfile.sentinel):
+        value = self.get(name, default)
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ('1', 'true', 'yes', 'on')
     def getlist(self, name, default=configfile.sentinel, sep=',',
                 count=None):
         value = self.get(name, default)
