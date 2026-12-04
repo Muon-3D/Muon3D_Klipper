@@ -1291,7 +1291,8 @@ class ProbeManager:
             for cx, cy in ((x0 - clr, y0 - clr), (x1 + clr, y0 - clr),
                            (x0 - clr, y1 + clr), (x1 + clr, y1 + clr)):
                 pt = (cx, cy)
-                if within(pt, mesh_min, mesh_max, tol=1e-6) and                         not self._is_point_in_no_go_region(pt):
+                if (within(pt, mesh_min, mesh_max, tol=1e-6)
+                        and not self._is_point_in_no_go_region(pt)):
                     corners.append(pt)
         return corners
 
@@ -1622,7 +1623,8 @@ class ProbeManager:
 
     def _leg_cost(self, a, b):
         d = math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2)
-        if not self.no_go_regions or                 not self.is_segment_in_no_go_region(a, b):
+        if (not self.no_go_regions
+                or not self.is_segment_in_no_go_region(a, b)):
             return d
         if self.no_go_traverse_z <= self.default_horizontal_move_z + 1e-6:
             return d
