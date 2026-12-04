@@ -1140,6 +1140,12 @@ class ProbeManager:
         self.no_go_boundary_tolerance = config.getfloat(
             "no_go_boundary_tolerance", 0., minval=0.
         )
+        # Travel that would cross a no-go region goes round its corners at
+        # horizontal_move_z, this far outside them (mm), instead of lifting
+        # over it.  0 always lifts.
+        self.no_go_route_clearance = config.getfloat(
+            "no_go_route_clearance", 2., minval=0.
+        )
         self.overshoot = self.cfg_overshoot
         self.zero_ref_pos = config.getfloatlist(
             "zero_reference_position", None, count=2
@@ -1272,6 +1278,58 @@ class ProbeManager:
     def get_no_go_traverse_z(self):
         return self.no_go_traverse_z
 
+    def _route_corners(self):
+        # Waypoints just outside each no-go region's corners, inside the
+        # configured mesh area (the area the probe may travel over)
+        clr = getattr(self, "no_go_route_clearance", 0.)
+        if clr <= 0. or self.orig_config.get("radius") is not None:
+            return []
+        mesh_min = self.orig_config["mesh_min"]
+        mesh_max = self.orig_config["mesh_max"]
+        corners = []
+        for (x0, y0), (x1, y1) in self.no_go_regions:
+            for cx, cy in ((x0 - clr, y0 - clr), (x1 + clr, y0 - clr),
+                           (x0 - clr, y1 + clr), (x1 + clr, y1 + clr)):
+                pt = (cx, cy)
+                if within(pt, mesh_min, mesh_max, tol=1e-6) and                         not self._is_point_in_no_go_region(pt):
+                    corners.append(pt)
+        return corners
+
+    def route_around_no_go(self, start, end):
+        # Shortest way from start to end at travel height that keeps out
+        # of every no-go region, through one or two corner waypoints.
+        # Returns the waypoints ([] for a straight leg) and the length,
+        # or (None, None) if there is no such way.
+        start = (start[0], start[1])
+        end = (end[0], end[1])
+        straight = math.sqrt((start[0] - end[0]) ** 2
+                             + (start[1] - end[1]) ** 2)
+        if not self.is_segment_in_no_go_region(start, end):
+            return [], straight
+
+        def clear(a, b):
+            return not self.is_segment_in_no_go_region(a, b)
+
+        def dist(a, b):
+            return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2)
+        corners = self._route_corners()
+        best = (None, None)
+        from_start = [c for c in corners if clear(start, c)]
+        to_end = set(c for c in corners if clear(c, end))
+        for c1 in from_start:
+            d1 = dist(start, c1)
+            if c1 in to_end:
+                d = d1 + dist(c1, end)
+                if best[1] is None or d < best[1]:
+                    best = ([c1], d)
+            for c2 in to_end:
+                if c2 == c1 or not clear(c1, c2):
+                    continue
+                d = d1 + dist(c1, c2) + dist(c2, end)
+                if best[1] is None or d < best[1]:
+                    best = ([c1, c2], d)
+        return best
+
     def _move_to_next_probe(self, curpos, nextpos, speed, hmove_z, lift_speed):
         if not self.no_go_regions:
             return False
@@ -1283,6 +1341,23 @@ class ProbeManager:
         if not self.is_segment_in_no_go_region(start, end):
             return False
         toolhead = self.printer.lookup_object("toolhead")
+        waypoints, _length = self.route_around_no_go(start, end)
+        if waypoints:
+            # Round the region at travel height.  A head still below it
+            # (ZLEAD/LIFTLAST) reaches it within the first 10 mm of the
+            # first leg, as ZLEAD's default lead does.
+            first = waypoints[0]
+            if curpos[2] < hmove_z - 1e-6:
+                dx, dy = first[0] - start[0], first[1] - start[1]
+                d = math.sqrt(dx * dx + dy * dy)
+                if d > 10.:
+                    f = 10. / d
+                    toolhead.manual_move(
+                        [start[0] + dx * f, start[1] + dy * f, hmove_z], speed)
+            for wp in waypoints:
+                toolhead.manual_move([wp[0], wp[1], hmove_z], speed)
+            toolhead.manual_move(nextpos, speed)
+            return True
         if curpos[2] < traverse_z - 1e-6:
             toolhead.manual_move([None, None, traverse_z], lift_speed)
         toolhead.manual_move(nextpos, speed)
@@ -1547,30 +1622,75 @@ class ProbeManager:
 
     def _leg_cost(self, a, b):
         d = math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2)
-        if self.no_go_regions and self.is_segment_in_no_go_region(a, b):
-            d += self.NO_GO_LEG_COST
-        return d
+        if not self.no_go_regions or                 not self.is_segment_in_no_go_region(a, b):
+            return d
+        if self.no_go_traverse_z <= self.default_horizontal_move_z + 1e-6:
+            return d
+        _wps, routed = self.route_around_no_go(a, b)
+        if routed is not None:
+            return routed
+        return d + self.NO_GO_LEG_COST
 
     def _insert_extra_points(self, path):
         # Each extra point goes where it adds the least travel to the
         # grid path (cheapest insertion), so it is probed on the way
-        # instead of in a second pass at the end.
+        # instead of in a second pass at the end.  Then each is taken out
+        # and put back in its best place until none moves (relocation),
+        # which lets points next to each other end up in one run.
+        # Distances are the routed ones (round no-go regions), so a leg
+        # that clips a region costs what the head will really travel.
         if not self.extra_points:
             return path, []
-        path = [(tuple(pt), False) for pt in path]
+        cache = {}
+
+        def cost(a, b):
+            key = (a, b)
+            if key not in cache:
+                cache[key] = self._leg_cost(a, b)
+            return cache[key]
+
+        def best_slot(nodes, ept):
+            # (cost, index) of the cheapest place for ept in nodes
+            best = (cost(nodes[-1][0], ept), len(nodes))
+            for i in range(1, len(nodes)):
+                a, b = nodes[i - 1][0], nodes[i][0]
+                c = cost(a, ept) + cost(ept, b) - cost(a, b)
+                if c < best[0] - 1e-9:
+                    best = (c, i)
+            return best
+
+        def removal_gain(nodes, i):
+            a = nodes[i - 1][0]
+            pt = nodes[i][0]
+            if i + 1 < len(nodes):
+                b = nodes[i + 1][0]
+                return cost(a, pt) + cost(pt, b) - cost(a, b)
+            return cost(a, pt)
+        nodes = [(tuple(pt), False) for pt in path]
         for ept in self.extra_points:
             ept = tuple(ept)
-            best_i = len(path)
-            best_cost = self._leg_cost(path[-1][0], ept) if path else 0.
-            for i in range(1, len(path)):
-                a, b = path[i - 1][0], path[i][0]
-                cost = (self._leg_cost(a, ept) + self._leg_cost(ept, b)
-                        - self._leg_cost(a, b))
-                if cost < best_cost - 1e-9:
-                    best_i, best_cost = i, cost
-            path.insert(best_i, (ept, True))
-        indices = [i for i, (_pt, is_extra) in enumerate(path) if is_extra]
-        return [pt for pt, _is_extra in path], indices
+            if not nodes:
+                nodes.append((ept, True))
+                continue
+            _c, i = best_slot(nodes, ept)
+            nodes.insert(i, (ept, True))
+        for _pass in range(20):
+            moved = False
+            for i in range(1, len(nodes)):
+                if not nodes[i][1]:
+                    continue
+                gain = removal_gain(nodes, i)
+                item = nodes.pop(i)
+                c, j = best_slot(nodes, item[0])
+                if c < gain - 1e-6:
+                    nodes.insert(j, item)
+                    moved = True
+                    break
+                nodes.insert(i, item)
+            if not moved:
+                break
+        indices = [i for i, (_pt, is_extra) in enumerate(nodes) if is_extra]
+        return [pt for pt, _is_extra in nodes], indices
 
     def split_extra_results(self, positions):
         # positions: the probe results without the zero reference.

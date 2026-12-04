@@ -354,7 +354,11 @@ nearest no-go boundary rather than canceled. This can be useful to avoid
 removing too many samples from sparse grids.
 
 When travel between two calibration points intersects a no-go region, bed mesh
-can raise to a higher Z for that segment by setting `no_go_traverse_z`.
+can raise to a higher Z for that segment by setting `no_go_traverse_z`. When
+that is set, the move first tries to go round the region at
+`horizontal_move_z`, through waypoints `no_go_route_clearance` (default 2 mm)
+outside one or two of its corners and inside the mesh area. It lifts only when
+there is no such route.
 
 ```
 [bed_mesh]

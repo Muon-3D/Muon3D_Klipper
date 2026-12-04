@@ -1192,6 +1192,13 @@ Visual Examples:
 #   Optional Z height (in mm) used when traveling across no-go region
 #   interiors during bed_mesh calibration. Touching only a no-go
 #   boundary does not trigger this hop. Defaults to horizontal_move_z.
+#no_go_route_clearance:
+#   Optional distance (in mm). A calibration move that would cross a
+#   no-go region while no_go_traverse_z is above horizontal_move_z goes
+#   round the region instead, at horizontal_move_z, through waypoints
+#   this far outside one or two of its corners. Waypoints must lie inside
+#   mesh_min/mesh_max; with no such route it lifts to no_go_traverse_z.
+#   The default is 2. 0 always lifts.
 #no_go_boundary_tolerance:
 #   Optional distance (in mm). If a generated point falls inside a no-go
 #   region but is within this distance from the nearest no-go boundary,

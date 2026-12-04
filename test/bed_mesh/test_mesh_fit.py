@@ -127,6 +127,10 @@ def make_calibrate(tolerance=0., extra=(), resample=None, smoothing=0.):
     pm.zref_mode = bed_mesh.ZrefMode.DISABLED
     pm.no_go_regions = [NOTCH]
     pm.no_go_boundary_tolerance = tolerance
+    # core/M1/core.cfg: travel at 3, a leg over the notch needs 6
+    pm.default_horizontal_move_z = 3.
+    pm.no_go_traverse_z = 6.
+    pm.no_go_route_clearance = 2.
     pm.faulty_regions = []
     pm.cfg_overshoot = pm.overshoot = 0.
     pm.orig_config = {"mesh_min": MESH_MIN, "mesh_max": MESH_MAX,
@@ -230,6 +234,62 @@ class FinalizeTest(unittest.TestCase):
         # (100, 150) sits on the way along the back row
         i = path.index((100., 150.))
         self.assertEqual(path[i - 1][1], 176.)
+
+    def test_m1_notch_points_are_probed_in_one_sweep(self):
+        # Harry, 4 Dec 2026: the two in front of the notch were reached by
+        # a dip from the middle row, because a leg clipping the notch was
+        # costed as a lift over it. Legs now go round its corners, so the
+        # back row takes all four in one pass.
+        extra = [(40., 15.), (73., 35.), (102., 35.), (135., 15.)]
+        pm = make_calibrate(extra=extra).probe_mgr
+        path = pm.probe_helper.points
+        self.assertEqual(path[:6], [(10., 13.), (40., 15.), (73., 35.),
+                                    (102., 35.), (135., 15.), (190., 13.)])
+        for a, b in zip(path, path[1:]):
+            wps, length = pm.route_around_no_go(a, b)
+            self.assertIsNotNone(length, "no route %r -> %r" % (a, b))
+
+    def test_route_goes_round_the_notch_corners(self):
+        pm = make_calibrate().probe_mgr
+        # clear of the notch: straight
+        self.assertEqual(pm.route_around_no_go((10., 13.), (10., 94.5)),
+                         ([], 81.5))
+        # clips its back left corner: one waypoint 2 mm off the corner
+        wps, _d = pm.route_around_no_go((40., 15.), (73., 35.))
+        self.assertEqual(wps, [(43., 34.)])
+        # straight across it: round both front corners; the back ones are
+        # outside the mesh area (y < 13)
+        wps, d = pm.route_around_no_go((10., 13.), (190., 13.))
+        self.assertEqual(wps, [(43., 34.), (132., 34.)])
+        self.assertLess(d, 200.)
+        pm.no_go_route_clearance = 0.
+        self.assertEqual(pm.route_around_no_go((10., 13.), (190., 13.)),
+                         (None, None))
+
+    def test_travel_rounds_the_notch_at_travel_height(self):
+        pm = make_calibrate().probe_mgr
+        moves = []
+
+        class Toolhead:
+            def manual_move(self, coord, speed):
+                moves.append(list(coord))
+        pm.printer = type('P', (), {'lookup_object':
+                                    lambda self, name: Toolhead()})()
+        # From a tap at (10, 13), 0.2 mm up, to (190, 13), travel at 3
+        self.assertTrue(pm._move_to_next_probe(
+            [10., 13., 0.2], [190., 13., 3.], 400., 3., 10.))
+        self.assertEqual([m[2] for m in moves], [3., 3., 3., 3.])
+        self.assertEqual([tuple(m[:2]) for m in moves[1:3]],
+                         [(43., 34.), (132., 34.)])
+        # the first 10 mm of the first leg carries the lift
+        self.assertAlmostEqual(math.hypot(moves[0][0] - 10.,
+                                          moves[0][1] - 13.), 10.)
+        # with routing off it lifts to no_go_traverse_z over the notch
+        del moves[:]
+        pm.no_go_route_clearance = 0.
+        pm._move_to_next_probe([10., 13., 3.], [190., 13., 3.], 400., 3., 10.)
+        self.assertEqual(moves, [[None, None, 6.], [190., 13., 3.],
+                                 [None, None, 3.]])
 
     def test_extra_results_are_split_out_wherever_they_were_probed(self):
         extra = [(40., 13.), (135., 13.), (87.5, 37.)]
