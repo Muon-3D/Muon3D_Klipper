@@ -1200,18 +1200,20 @@ class PlateRemovalClears(LedTestCase):
                                  {'ready' if mode == 'status'
                                   else 'muon_mode'})
 
-    def test_red_goes_back_to_ready(self):
-        # The Z column pulled mid-print leaves LED_ERROR, nothing latched.
-        self.leds.run('LED_ERROR')
-        self.remove_plate()
-        self.assertEqual(self.leds.lit(), {'ready'})
-
-    def test_a_latched_bed_power_fault_stays_red(self):
-        self.leds.z_power['fault'] = 'overcurrent'
-        self.leds.run('LED_ERROR')
-        self.remove_plate()
-        self.assertEqual(self.leds.lit(), {'error'})
-        self.assertEqual(self.leds.laststate(), 'LED_ERROR')
+    def test_red_stays_until_klipper_restarts(self):
+        # Harry, 2026-12-07: red is an error, not the print's look. A
+        # lifted plate or a refit leaves it; a Klipper restart starts
+        # from ready (setUp checks that on every boot).
+        for fault in (None, 'overcurrent'):
+            with self.subTest(fault=fault):
+                self.leds.z_power['fault'] = fault
+                self.leds.run('LED_ERROR')
+                self.remove_plate()
+                self.assertEqual(self.leds.lit(), {'error'})
+                self.assertEqual(self.leds.laststate(), 'LED_ERROR')
+                self.leds.run('BED_ATTACHED')
+                self.leds.wait(1)
+                self.assertEqual(self.leds.lit(), {'error'})
 
     def test_an_open_filament_prompt_keeps_its_glow(self):
         self.leds.run('FILAMENT_INSERT_MODE_PROMPT')
