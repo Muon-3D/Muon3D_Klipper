@@ -14,8 +14,11 @@ _CUT_TEST
 
 PRINT_END
 
-# _PRINT_END_PARK lifts 6 then 50 mm before the cut; Z_PARK parks at 140
-ASSERT_CUT PRESS_Z=70 PARK_POS=135.000,69.000,140.000
+# _PRINT_END_PARK lifts 6 mm (to 26), then Z climbs along the travel to
+# the tap (129.8 mm at 130 mm/s) at 10 mm/s, the regular speed since this
+# G28 does not tell the guard the plate height: 26 + 9.987. The park
+# finishes the climb to 140.
+ASSERT_CUT PRESS_Z=35.987 PARK_POS=135.000,69.000,140.000
 # The cutter's residual was re-zeroed: the same reading is now no load
 CONTACT_GUARD_SIMULATE LOAD=30000 DURATION=0.1
 ASSERT_GUARD ENABLED=1 ACTIVE=1 CONTACT=0 MAX_LOAD=1000

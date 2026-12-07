@@ -275,6 +275,12 @@ start_test stow_ops "Test the bed rests at the top after user operations"
 $PYTHON test/stow_ops/test_stow_after_operations.py
 finish_test stow_ops "Test the bed rests at the top after user operations"
 
+# Regular and rapid Z speeds (quiet mode slows the rapid), and PRINT_END's
+# climb to the stow carried along the cut's and the park's XY moves.
+start_test z_speeds "Test Z speeds and the print end rise"
+$PYTHON test/z_speeds/test_z_speeds.py
+finish_test z_speeds "Test Z speeds and the print end rise"
+
 # MUON: M600 with no print only prompts; PAUSE restores absolute mode (KAN-1699).
 start_test m600 "Test M600 with no print only prompts"
 $PYTHON test/m600/test_m600_no_print.py

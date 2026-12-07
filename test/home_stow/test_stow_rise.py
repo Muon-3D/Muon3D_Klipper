@@ -25,11 +25,17 @@ sys.path.insert(0, HERE)
 import test_home_all_stow as ths  # noqa: E402
 
 cmc = ths.cmc
-MAX_Z_VELOCITY = 15.0
+MAX_Z_VELOCITY = 25.0
+
+
+def z_speeds(rapid=25., regular=10.):
+    # printer.z_speeds as klippy/extras/z_speeds.py reports it
+    return {'rapid': rapid, 'regular': regular,
+            'rapid_f': rapid * 60., 'regular_f': regular * 60.}
 
 
 def render(macro, params=None, z=10., x=100., y=60., homed='xyz',
-           guard='known', max_z_velocity=MAX_Z_VELOCITY):
+           guard='known', max_z_velocity=MAX_Z_VELOCITY, speeds=None):
     text = ths.macros_of('M1')['gcode_macro ' + macro]['gcode']
     printer = {
         'toolhead': {'homed_axes': homed,
@@ -39,6 +45,8 @@ def render(macro, params=None, z=10., x=100., y=60., homed='xyz',
             'max_z_velocity': max_z_velocity}}},
         'gcode_macro Z_PARK': {'known_speed': known_speed()},
     }
+    if speeds is not None:
+        printer['z_speeds'] = speeds
     if guard == 'known':
         printer['contact_guard'] = {'z_known': True}
     elif guard == 'unknown':
@@ -77,7 +85,15 @@ class ZParkSpeed(unittest.TestCase):
         return feed_of(move[0]) / 60.
 
     def test_a_known_height_rises_at_the_known_speed(self):
-        self.assertEqual(self.rise(), 15.0)
+        self.assertEqual(self.rise(), 25.0)
+
+    def test_the_rapid_comes_from_z_speeds(self):
+        # 2026-12-07: printer.z_speeds.rapid, 12 mm/s in quiet mode
+        self.assertEqual(self.rise(speeds=z_speeds()), 25.0)
+        self.assertEqual(self.rise(speeds=z_speeds(rapid=12.)), 12.0)
+        # and an unknown height is the regular speed
+        self.assertEqual(self.rise(guard='unknown',
+                                   speeds=z_speeds(regular=8.)), 8.0)
 
     def test_an_unknown_height_rises_at_ten(self):
         for guard in ('unknown', 'none', 'no_key'):
@@ -101,7 +117,10 @@ class ZParkSpeed(unittest.TestCase):
 
     def test_unhomed_z_keeps_the_parking_routine(self):
         lines = render('Z_PARK', homed='xy')
-        self.assertEqual(lines, ['AXIS_HOME_MOVE AXIS=Z'])
+        self.assertEqual(lines, ['AXIS_HOME_MOVE AXIS=Z SPEED=15'])
+        # the stall climb runs at the rapid speed, 12 in quiet mode
+        lines = render('Z_PARK', homed='xy', speeds=z_speeds(rapid=12.))
+        self.assertEqual(lines, ['AXIS_HOME_MOVE AXIS=Z SPEED=12.0'])
 
 
 class ParkWithTheRise(unittest.TestCase):
@@ -121,7 +140,7 @@ class ParkWithTheRise(unittest.TestCase):
         dx, dy, dz = 195.1 - 100., 169.1 - 60., 140. - 10.
         path = math.sqrt(dx * dx + dy * dy + dz * dz)
         z_speed = feed_of(g0[0]) / 60. * dz / path
-        self.assertAlmostEqual(z_speed, 15.0, delta=0.02)
+        self.assertAlmostEqual(z_speed, 25.0, delta=0.02)
         self.assertLessEqual(feed_of(g0[0]), 7800.)
 
     def test_the_combined_path_is_never_below_where_it_starts(self):
@@ -158,6 +177,14 @@ class ParkWithTheRise(unittest.TestCase):
             self.assertEqual(lines[0], 'SAVE_GCODE_STATE NAME=_z_park_xy_state')
             self.assertIn('RESTORE_GCODE_STATE NAME=_z_park_xy_state MOVE=0',
                           lines)
+
+    def test_quiet_mode_slows_the_whole_move(self):
+        lines = self.moves(speeds=z_speeds(rapid=12.))
+        g0 = [ln for ln in lines if ln.startswith('G0')][0]
+        dx, dy, dz = 195.1 - 100., 169.1 - 60., 140. - 10.
+        path = math.sqrt(dx * dx + dy * dy + dz * dz)
+        self.assertAlmostEqual(feed_of(g0) / 60. * dz / path, 12.0,
+                               delta=0.02)
 
     def test_a_slower_ceiling_slows_the_whole_move(self):
         lines = self.moves(max_z_velocity=12.)
