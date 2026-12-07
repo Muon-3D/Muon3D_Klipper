@@ -13,6 +13,10 @@ RESET_MIN_TIME=.000050
 
 MAX_MCU_SIZE = 500  # Sanity check on LED chain length
 
+# MUON: how long to wait before sending a frame again that the mcu could
+# not clock out to the strip.
+RESEND_DELAY = .250
+
 class PrinterNeoPixel:
     def __init__(self, config):
         self.printer = printer = config.get_printer()
@@ -44,6 +48,11 @@ class PrinterNeoPixel:
         self.color_data = bytearray(len(self.color_map))
         self.update_color_data(self.led_helper.get_output_data())
         self.old_color_data = bytearray([d ^ 1 for d in self.color_data])
+        # MUON: a frame the mcu could not clock out to the strip is sent
+        # again until it goes, see _request_resend().
+        self.resend_pending = False
+        reactor = printer.get_reactor()
+        self.resend_timer = reactor.register_timer(self._resend_event)
         # Register callbacks
         printer.register_event_handler("klippy:connect", self.send_data)
         # If this MCU is marked non-critical, also push LED state on reconnection
@@ -93,16 +102,54 @@ class PrinterNeoPixel:
         minclock = 0
         if print_time is not None:
             minclock = self.mcu.print_time_to_clock(print_time)
+        if self._send_frame(minclock):
+            self.resend_pending = False
+        else:
+            logging.info("Neopixel update did not succeed")
+            self._request_resend()
+    def _send_frame(self, minclock):
         scmd = self.neopixel_send_cmd.send
         if self.printer.get_start_args().get('debugoutput') is not None:
-            return
+            return True
         for i in range(8):
             params = scmd([self.oid], minclock=minclock,
                           reqclock=BACKGROUND_PRIORITY_CLOCK)
             if params['success']:
-                break
-        else:
-            logging.info("Neopixel update did not succeed")
+                return True
+        return False
+    # MUON: the mcu clocks the whole buffer out with interrupts enabled
+    # between bits, and gives up at the first bit an interrupt stretched
+    # (src/neopixel.c). The LEDs before that bit have the new colour and
+    # the rest keep the old one. Upstream tries 8 times and then leaves it,
+    # and with old_color_data already updated nothing sends that frame
+    # again until the colours next change. That is often never: a progress
+    # bar, a static user mode, or 'off'. On the M1 it fails while steppers
+    # are busy (homing, print start), and left the LEDs part one colour,
+    # part another. The mcu still holds the whole frame, so sending it is
+    # enough: no neopixel_update.
+    def _request_resend(self):
+        self.resend_pending = True
+        reactor = self.printer.get_reactor()
+        reactor.update_timer(self.resend_timer,
+                             reactor.monotonic() + RESEND_DELAY)
+    def _resend_event(self, eventtime):
+        if self.resend_pending:
+            # As LEDHelper does, so it waits for a frame being sent now.
+            self.printer.get_reactor().register_callback(self._resend)
+        return self.printer.get_reactor().NEVER
+    def _resend(self, eventtime):
+        try:
+            with self.led_helper.mutex:
+                if not self.resend_pending:
+                    return
+                if self._send_frame(0):
+                    self.resend_pending = False
+                    logging.info("Neopixel update sent again")
+                    return
+        except self.printer.command_error:
+            logging.exception("Neopixel resend error")
+            return
+        self._request_resend()
     def update_leds(self, led_state, print_time):
         self.update_color_data(led_state)
         self.send_data(print_time)
