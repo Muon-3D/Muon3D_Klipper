@@ -25,7 +25,10 @@ ASSERT_GUARD ENABLED=1 ACTIVE=1 CONTACT=0
 # at the real Z and completes.
 PRINT_END
 
-# 0.2 + 50: the lift happened before the cutter, from the real Z
-ASSERT_CUT PRESS_Z=50.2 PARK_POS=135.000,69.000,140.000
+# From the real Z: the calm lift to the cut's min_z (10), then Z climbs
+# along the travel to the tap, 129.8 mm at 130 mm/s, at 10 mm/s (the
+# regular speed: this G28 does not tell the guard the plate height):
+# 10 + 9.987. The park finishes the climb to 140.
+ASSERT_CUT PRESS_Z=19.987 PARK_POS=135.000,69.000,140.000
 CONTACT_GUARD_SIMULATE LOAD=30000 DURATION=0.1
 ASSERT_GUARD ENABLED=1 ACTIVE=1 CONTACT=0 MAX_LOAD=1000

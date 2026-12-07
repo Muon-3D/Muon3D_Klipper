@@ -1681,7 +1681,9 @@ class CancelParkTests(_M1TestCase):
         m = self.m1
         unlock = m.macro_vars('TOOLHEAD_UMBILICAL_UNLOCK_BUTTON_PRESSED')
         unlock.update(e_was_enabled=1, changed_hotend_target=1)
-        m.raising_lines.add('G0 X195 Y16')
+        # The park's first move is its lift (2026-12-07: the travel to the
+        # cut is now part of CUT_FILAMENT, climbing as it goes)
+        m.raising_lines.add('G0 Z')
         m.run('CANCEL_PRINT')
         names = m.names()
         self.assertEqual(m.print_stats['state'], 'cancelled')
@@ -1691,8 +1693,8 @@ class CancelParkTests(_M1TestCase):
         self.assertIsNotNone(m.first_led())
         self.assertLess(names.index('TURN_OFF_HEATERS'), names.index('G0'))
         self.assertNotIn('CUT_FILAMENT', names)
-        # lift, the refused XY, then KAN-3813's safe park of what is left
-        self.assertEqual(names.count('G0'), 3)
+        # the refused lift, then KAN-3813's safe park of what is left
+        self.assertEqual(names.count('G0'), 2)
         errors = [r for r in m.responses if r.startswith('!!')]
         self.assertEqual(len(errors), 2, errors)
         self.assertEqual(errors[0], '!! G0: failing on purpose')
@@ -2106,14 +2108,14 @@ class PauseResumeSymmetry(_M1TestCase):
         # Harry, 2026-11-04: lift 5 mm, park at X and Y max less 5 mm.
         self.pause()
         tl = self.m1.timeline
-        self.assertIn('G1 Z5.0 F900', tl)
+        self.assertIn('G1 Z5.0 F600', tl)
         self.assertIn('G1 X195.0 Y175.0 F6000', tl)
 
     def test_pause_lift_stops_at_the_top_of_z(self):
         # 2 mm below the top of Z: lift 2 mm, not 5 into the end of the axis.
         self.m1.toolhead['position']['z'] = 178.
         self.pause()
-        self.assertIn('G1 Z2.0 F900', self.m1.timeline)
+        self.assertIn('G1 Z2.0 F600', self.m1.timeline)
 
     def test_pause_at_the_top_of_z_does_not_lift(self):
         self.m1.toolhead['position']['z'] = 180.
@@ -2134,7 +2136,7 @@ class PauseResumeSymmetry(_M1TestCase):
         # motor still moves the carriage. (The audit's F6 assumed it did
         # not.)
         self.pause('PAUSE REASON=column_unlocked')
-        self.assertIn('G1 Z5.0 F900', self.m1.timeline)
+        self.assertIn('G1 Z5.0 F600', self.m1.timeline)
         self.assertTrue(any(line.startswith('G1 X')
                             for line in self.m1.timeline))
 
