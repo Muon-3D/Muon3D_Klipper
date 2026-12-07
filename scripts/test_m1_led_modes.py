@@ -40,6 +40,8 @@ from extras import (delayed_gcode, gcode_macro, print_end_park,
 
 # The files under test, as core/M1/macros/macros.cfg includes them.
 INCLUDES = ('led.cfg', 'led_modes.cfg', 'print.cfg', 'filament.cfg')
+# Plus bed.cfg, for BED_REMOVED and BED_ATTACHED.
+WITH_BED = INCLUDES + ('bed.cfg',)
 
 # Commands the macros send that the files above don't define, plus
 # CUT_FILAMENT, which they do but which only moves, and
@@ -55,7 +57,8 @@ STUB_COMMANDS = ('SAVE_GCODE_STATE', 'RESTORE_GCODE_STATE', 'M400', 'G92',
                  '_SAVE_CONFIG_IF_PENDING', 'M106', 'M140', 'BED_MESH_CLEAR',
                  'MACHINE_WAIT_READY', 'MACHINE_REQUIRE',
                  'MACHINE_HEAT_WAIT', 'MACHINE_PAUSED',
-                 'MACHINE_PAUSE_REASON', 'MACHINE_RESUMED')
+                 'MACHINE_PAUSE_REASON', 'MACHINE_RESUMED',
+                 'SET_BED_REMOVAL_DETECTOR')
 
 # What PRINT_END must always reach: heaters, part fan, motors off.
 SHUTDOWN = ('TURN_OFF_HEATERS', 'M107', 'M84')
@@ -310,9 +313,17 @@ class M1Leds:
         self.pause_resume = {'is_paused': False}
         printer.add_object('pause_resume', Status(self.pause_resume))
         # B1: RESUME reads the Z column; locked.
-        printer.add_object('z_power', Status({
-            'z': 'locked', 'state': 'ready', 'reason': '',
-            'xy_allowed': True, 'xy_home_allowed': True}))
+        self.z_power = {
+            'z': 'locked', 'state': 'ready', 'reason': '', 'fault': None,
+            'xy_allowed': True, 'xy_home_allowed': True}
+        printer.add_object('z_power', Status(self.z_power))
+        # What BED_REMOVED reads (bed.cfg): the plate is on, no file reading.
+        self.detector = {'removedWhilePrinting': False, 'printEnding': False,
+                         'removedDuringStart': False, 'bedRemoved': False,
+                         'restoreTarget': 0.0}
+        printer.add_object('bed_removal_detector', Status(self.detector))
+        self.sdcard = {'is_active': False}
+        printer.add_object('virtual_sdcard', Status(self.sdcard))
         printer.add_object('m1_machine', Status({
             'job_targets': {'bed': 0.0, 'hotend': 0.0}, 'saved_fan': 0.0}))
         printer.add_object('heater_bed', Status({'target': 0.0}))
@@ -447,13 +458,16 @@ class _ErrorLog(logging.Handler):
 
 
 class LedTestCase(unittest.TestCase):
+    includes = INCLUDES
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.log = _ErrorLog()
         logging.getLogger().addHandler(self.log)
         self.addCleanup(logging.getLogger().removeHandler, self.log)
-        self.leds = M1Leds(os.path.join(tmp.name, 'variables.cfg'))
+        self.leds = M1Leds(os.path.join(tmp.name, 'variables.cfg'),
+                           includes=self.includes)
         # Past the boot-time _LED_MODE_RESTORE (initial_duration: 2).
         self.leds.wait(3)
         self.assertEqual(self.leds.lit(), {'ready'})
@@ -874,8 +888,8 @@ class ModeShowsWhenNoPrint(LedTestCase):
         self.leds.run('LED_SETUP_PROGRESS')
         self.leds.run('_ON_PRINT_ERROR')
         self.assertIn('TURN_OFF_HEATERS', self.leds.commands())
-        # 'status' keeps what the failed print left lit, as before.
-        self.assertEqual(self.leds.lit(), SETUP)
+        # 'status' shows the warning, not the frozen setup bar.
+        self.assertEqual(self.leds.lit(), {'warning'})
         self.leds.job('error')
         self.leds.run('LED_MODE MODE=solid H=30')
         self.assertEqual(self.leds.lit(), {'muon_mode'})
@@ -951,6 +965,7 @@ class LedCfgWithoutModes(unittest.TestCase):
             leds.run('PRINT_END')
             self.assertEqual(leds.lit(), {'complete'})
             leds.run('_ON_PRINT_ERROR')
+            self.assertEqual(leds.lit(), {'warning'})
             self.assertEqual(leds.errors(), [])
         self.assertEqual(log.records, [])
 
@@ -982,13 +997,16 @@ class FailedPrintWarns(LedTestCase):
         self.assertEqual(self.leds.lit(), {'muon_mode'})
         self.assertEqual(self.leds.laststate(), 'LED_READY')
 
-    def test_status_keeps_what_was_lit(self):
+    def test_status_keeps_the_warning(self):
+        # It used to keep the setup bar the failed print left, frozen
+        # part-way along.
         self.leds.run('LED_MODE MODE=status')
         self.leds.run('LED_SETUP_PROGRESS')
         self.fail_print()
-        self.assertEqual(self.leds.lit(), SETUP)
+        self.assertEqual(self.leds.lit(), {'warning'})
+        self.assertEqual(self.leds.laststate(), 'LED_WARNING')
         self.leds.wait(3600)
-        self.assertEqual(self.leds.lit(), SETUP)
+        self.assertEqual(self.leds.lit(), {'warning'})
 
     def test_a_short_timeout_still_ends_dark(self):
         self.leds.run('SET_GCODE_VARIABLE MACRO=LED_TIMEOUT_STATE '
@@ -1125,6 +1143,129 @@ class ValidModesAreFixed(LedTestCase):
                                                   'chase', 'off'))
         self.leds.responses.clear()
 
+
+
+class PlateRemovalClears(LedTestCase):
+    """The plate coming off after a print ends the look it left. KAN-568
+    S2 made the connect pulse go back to the state it interrupted, and
+    BED_REMOVED's pulse with it, so the green glow after a print stayed
+    on through the plate being taken off."""
+
+    includes = WITH_BED
+
+    def finish_print(self):
+        self.leds.job('printing')
+        self.leds.run('LED_SETUP_PROGRESS')
+        self.leds.run('LED_PRINTING')
+        self.print_end()
+        self.leds.job('complete')
+
+    def remove_plate(self):
+        self.leds.run('BED_REMOVED')
+        self.leds.wait(1)
+
+    def test_glow_after_a_print_goes_back_to_ready(self):
+        self.finish_print()
+        self.assertEqual(self.leds.lit(), {'complete'})
+        self.remove_plate()
+        self.assertEqual(self.leds.lit(), {'ready'})
+        self.assertEqual(self.leds.laststate(), 'LED_READY')
+        # Putting it back is a pulse, and stays ready.
+        self.leds.run('BED_ATTACHED')
+        self.leds.wait(1)
+        self.assertEqual(self.leds.lit(), {'ready'})
+
+    def test_a_user_mode_returns_at_once(self):
+        self.leds.run('LED_MODE MODE=solid H=30')
+        self.finish_print()
+        self.assertEqual(self.leds.lit(), {'complete'})
+        self.remove_plate()
+        self.assertEqual(self.leds.lit(), {'muon_mode'})
+        # The complete_hold return finds ready and does nothing more.
+        self.leds.wait(600)
+        self.assertEqual(self.leds.lit(), {'muon_mode'})
+
+    def test_after_a_failed_print(self):
+        for mode in ('status', 'solid'):
+            with self.subTest(mode=mode):
+                self.leds.run('LED_MODE MODE=%s H=30' % (mode,))
+                self.leds.job('printing')
+                self.leds.run('LED_SETUP_PROGRESS')
+                self.leds.run('_ON_PRINT_ERROR')
+                self.leds.job('error')
+                self.assertEqual(self.leds.lit(), {'warning'})
+                self.remove_plate()
+                self.assertEqual(self.leds.laststate(), 'LED_READY')
+                self.assertEqual(self.leds.lit(),
+                                 {'ready' if mode == 'status'
+                                  else 'muon_mode'})
+
+    def test_red_stays_until_klipper_restarts(self):
+        # Harry, 2026-12-07: red is an error, not the print's look. A
+        # lifted plate or a refit leaves it; a Klipper restart starts
+        # from ready (setUp checks that on every boot).
+        for fault in (None, 'overcurrent'):
+            with self.subTest(fault=fault):
+                self.leds.z_power['fault'] = fault
+                self.leds.run('LED_ERROR')
+                self.remove_plate()
+                self.assertEqual(self.leds.lit(), {'error'})
+                self.assertEqual(self.leds.laststate(), 'LED_ERROR')
+                self.leds.run('BED_ATTACHED')
+                self.leds.wait(1)
+                self.assertEqual(self.leds.lit(), {'error'})
+
+    def test_an_open_filament_prompt_keeps_its_glow(self):
+        self.leds.run('FILAMENT_INSERT_MODE_PROMPT')
+        self.assertEqual(self.leds.lit(), {'info'})
+        self.remove_plate()
+        self.assertEqual(self.leds.lit(), {'info'})
+
+    def test_mid_print_it_pauses_and_keeps_the_pause_look(self):
+        self.leds.job('printing')
+        self.leds.run('LED_PRINTING')
+        self.leds.detector['removedWhilePrinting'] = True
+        self.remove_plate()
+        self.assertIn('PAUSE_BASE', self.leds.commands())
+        self.assertEqual(self.leds.lit(), {'warning'})
+        self.assertEqual(self.leds.laststate(), 'LED_WARNING')
+
+    def test_a_paused_print_keeps_its_look(self):
+        self.leds.job('printing')
+        self.leds.run('LED_PRINTING')
+        self.leds.run('PAUSE')
+        self.assertEqual(self.leds.lit(), {'info'})
+        self.leds.detector['removedWhilePrinting'] = True
+        self.remove_plate()
+        self.assertEqual(self.leds.lit(), {'info'})
+        self.assertEqual(self.leds.laststate(), 'LED_INFO')
+
+
+class NoFrozenBarAfterAPrint(LedTestCase):
+    """The setup and progress bars belong to a running or paused print. A
+    print that fails or is shut down leaves them recorded, and the connect
+    pulse (a toolhead reconnect, a plate refit) brought them back, frozen
+    part-way along."""
+
+    def test_connect_after_the_print_has_gone(self):
+        for bar, lit in (('LED_SETUP_PROGRESS', SETUP),
+                         ('LED_PRINTING', PROGRESS)):
+            with self.subTest(bar=bar):
+                self.leds.job('printing')
+                self.leds.run(bar)
+                self.assertEqual(self.leds.lit(), lit)
+                self.leds.job('error')
+                self.leds.run('LED_CONNECTED')
+                self.leds.wait(1)
+                self.assertEqual(self.leds.lit(), {'ready'})
+                self.assertEqual(self.leds.laststate(), 'LED_READY')
+
+    def test_a_paused_print_keeps_its_bar(self):
+        self.leds.job('paused')
+        self.leds.run('LED_PRINTING')
+        self.leds.run('LED_CONNECTED')
+        self.leds.wait(1)
+        self.assertEqual(self.leds.lit(), PROGRESS)
 
 if __name__ == '__main__':
     unittest.main()
