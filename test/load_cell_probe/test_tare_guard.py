@@ -597,6 +597,91 @@ def test_no_inference_left(mod):
     print('ok  no tare-vs-anchor comparison left in the source')
 
 
+class FakeGainSensor(FakeSensor):
+    def __init__(self, gain):
+        self.gain = gain
+
+    def get_gain(self):
+        return self.gain
+
+
+class FakeConfigfile(object):
+    def __init__(self):
+        self.saved = {}
+
+    def set(self, section, option, value):
+        self.saved[option] = value
+
+
+def make_gain_helper(mod, gain, **values):
+    printer = FakePrinter()
+    cfgfile = FakeConfigfile()
+    printer.lookup_object = lambda name: (
+        cfgfile if name == 'configfile' else FakeToolhead())
+    values.setdefault('safety_model', 'preloaded_max')
+    lc = FakeLoadCell(None, 0)
+    lc.sensor = FakeGainSensor(gain)
+    return (mod.LoadCellProbeConfigHelper(FakeConfig(printer, values), lc),
+            cfgfile)
+
+
+def test_calibration_gain_carry_over(mod):
+    # 2026-12-08: B1 moved the load cell from gain 64 to 16. A
+    # calibration.cfg block saved before then has no calibration_gain and
+    # holds gain-64 counts; they read at a quarter, the same force.
+    old = dict(reference_max_load_counts=-6583078, trigger_counts=120000,
+               mesh_trigger_counts=200000, default_trigger_counts=30000)
+    h, _ = make_gain_helper(mod, 16, **old)
+    assert h.get_gain() == 16
+    assert h.get_reference_max_load_counts() == -1645770
+    assert h.get_trigger_counts() == 30000
+    assert h.get_saved_mesh_trigger() == 50000
+    # the bounds bound the same force: 15000-75000 at gain 16
+    assert h.HOME_TRIGGER_MIN == 15000 and h.HOME_TRIGGER_MAX == 75000
+    # a block saved at 16 reads as it is
+    h, _ = make_gain_helper(mod, 16, calibration_gain=16,
+                            reference_max_load_counts=-1645770,
+                            trigger_counts=30000)
+    assert h.get_reference_max_load_counts() == -1645770
+    assert h.get_trigger_counts() == 30000
+    # no saved trigger: core's default is already at the configured gain
+    h, _ = make_gain_helper(mod, 16, reference_max_load_counts=-6583078,
+                            default_trigger_counts=30000)
+    assert h.get_trigger_counts() == 30000
+    # a gain-64 sensor with a gain-64 block is unchanged (the old behaviour)
+    h, _ = make_gain_helper(mod, 64, **dict(old,
+                                             default_trigger_counts=120000))
+    assert h.get_reference_max_load_counts() == -6583078
+    assert h.get_trigger_counts() == 120000
+    assert h.HOME_TRIGGER_MIN == 60000
+    # a new reference max at gain 16 rewrites the block's other counts at
+    # 16 and records the gain, so the next start does not scale them twice
+    h, cfgfile = make_gain_helper(mod, 16, **old)
+    h.set_reference_max_load_counts(-1700000)
+    assert cfgfile.saved == {'reference_max_load_counts': '-1700000',
+                             'trigger_counts': '30000',
+                             'mesh_trigger_counts': '50000',
+                             'calibration_gain': '16'}, cfgfile.saved
+    assert h.get_reference_max_load_counts() == -1700000
+    h2, _ = make_gain_helper(mod, 16, default_trigger_counts=30000,
+                             **dict((k, int(v)) for k, v in
+                                    cfgfile.saved.items()))
+    assert h2.get_trigger_counts() == 30000
+    assert h2.get_reference_max_load_counts() == -1700000
+    # a saved gain-64 trigger out of the gain-64 range is still refused
+    msg = config_error_gain(mod, 16, trigger_counts=300004)
+    assert msg and 'calibration.cfg' in msg, msg
+    print('ok  calibration_gain: gain-64 blocks carry over to gain 16')
+
+
+def config_error_gain(mod, gain, **opts):
+    try:
+        make_gain_helper(mod, gain, **opts)
+    except ConfigError as e:
+        return str(e)
+    return None
+
+
 def main():
     mod = load_module(_paths.patched('klippy/extras/load_cell_probe.py'))
     tests = [test_incident, test_incident_nothing_sent,
@@ -605,7 +690,7 @@ def main():
              test_mirror_and_explicit, test_contact_guard_direction,
              test_status, test_per_printer_triggers_and_core_defaults,
              test_trigger_bounds, test_typed_trigger_counts,
-             test_no_inference_left]
+             test_no_inference_left, test_calibration_gain_carry_over]
     for t in tests:
         t(mod)
     print('All %d tare guard tests passed' % len(tests))

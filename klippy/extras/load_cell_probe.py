@@ -249,17 +249,32 @@ class LoadCellProbeConfigHelper:
     # Trigger bounds in counts (Opus review of #157). The M1's defaults are
     # 120000 (home) and 200000 (mesh); the noise peak of a 10 mm/s descent
     # is under 61000 and the host ceiling is 2.5x the trigger.
+    # The bounds are counts at REFERENCE_GAIN and scale with the ADC gain
+    # (_scale_bounds), so they bound the same force at any gain.
     HOME_TRIGGER_MIN = 60000
     HOME_TRIGGER_MAX = 300000
     MESH_TRIGGER_MIN = 100000
     MESH_TRIGGER_MAX = 400000
     MESH_SETTLE_MAX = 0.2
+    # Raw counts for one force scale with the ADS1220's PGA gain. Every
+    # count value saved in a printer's calibration.cfg before 2026-12-08 was
+    # taken at gain 64, so a block with no calibration_gain line is read as
+    # gain 64 and carried over to the configured gain (KAN-8573: B1 moved to
+    # gain 16 so the cell no longer rails under a hard press).
+    REFERENCE_GAIN = 64
 
     def __init__(self, config, load_cell_inst):
         self._printer = config.get_printer()
         self._load_cell = load_cell_inst
         self._sensor = load_cell_inst.get_sensor()
         self._config_name = config.get_name()
+        get_gain = getattr(self._sensor, 'get_gain', None)
+        self._gain = get_gain() if get_gain is not None else self.REFERENCE_GAIN
+        self._calibration_gain = config.getint(
+            'calibration_gain', self.REFERENCE_GAIN, minval=1, maxval=128)
+        # calibration.cfg's counts -> this gain's counts
+        self._calibration_scale = float(self._gain) / self._calibration_gain
+        self._scale_bounds()
         # Collect 4 x 60hz power cycles of data to average across power noise
         self._tare_time_param = floatParamHelper(config, 'tare_time',
             default=4. / 60., minval=0.01, maxval=1.0)
@@ -269,8 +284,8 @@ class LoadCellProbeConfigHelper:
             self.SAFETY_MODEL_PRELOADED_MAX:
                 self.SAFETY_MODEL_PRELOADED_MAX,
         }, default=self.SAFETY_MODEL_REFERENCE_TARE)
-        self._reference_max_load_counts = config.getint(
-            'reference_max_load_counts', default=None)
+        self._reference_max_load_counts = self._from_calibration(
+            config.getint('reference_max_load_counts', default=None))
         self._max_load_safety_margin_counts_param = intParamHelper(config,
             'max_load_safety_margin_counts', default=0, minval=0,
             maxval=(1 << 30))
@@ -292,6 +307,8 @@ class LoadCellProbeConfigHelper:
         # typed TRIGGER_COUNTS must not move the trigger, and with it the
         # 2.5x ceiling, toward the cell's raw maximum. 0 or empty is "not
         # set": the core default_* value, never trigger_percent.
+        self._saved_trigger = config.getint('trigger_counts', 0, minval=0)
+        self._saved_mesh = config.getint('mesh_trigger_counts', 0, minval=0)
         self._trigger_counts = self._counts_option(
             config, 'trigger_counts', 'default_trigger_counts',
             self.HOME_TRIGGER_MIN, self.HOME_TRIGGER_MAX)
@@ -339,6 +356,19 @@ class LoadCellProbeConfigHelper:
         cfg = self._printer.lookup_object('configfile')
         cfg.set(self._config_name, 'reference_max_load_counts',
                 "%i" % (self._reference_max_load_counts,))
+        if self._calibration_gain != self._gain:
+            # The block now holds a count at this gain. Rewrite its other
+            # counts at this gain too, then record the gain, so the next
+            # start reads all of them unscaled.
+            for name, value in (('trigger_counts', self._saved_trigger),
+                                ('mesh_trigger_counts', self._saved_mesh)):
+                if value:
+                    cfg.set(self._config_name, name,
+                            "%i" % (self._from_calibration(value),))
+            cfg.set(self._config_name, 'calibration_gain',
+                    "%i" % (self._gain,))
+            self._calibration_gain = self._gain
+            self._calibration_scale = 1.
 
     # Class defaults so a helper built without __init__ (tests) is safe
     _press_direction = None
@@ -419,8 +449,24 @@ class LoadCellProbeConfigHelper:
     def get_trigger_force_grams(self, gcmd=None):
         return self._trigger_force_param.get(gcmd)
 
-    @staticmethod
-    def _counts_option(config, name, default_name, lo, hi):
+    def _scale_bounds(self):
+        f = float(self._gain) / self.REFERENCE_GAIN
+        if f == 1.:
+            return
+        for name in ('HOME_TRIGGER_MIN', 'HOME_TRIGGER_MAX',
+                     'MESH_TRIGGER_MIN', 'MESH_TRIGGER_MAX'):
+            setattr(self, name, int(round(getattr(type(self), name) * f)))
+
+    def _from_calibration(self, counts):
+        # A count saved in calibration.cfg at calibration_gain, at this gain
+        if counts is None or self._calibration_scale == 1.:
+            return counts
+        return int(round(counts * self._calibration_scale))
+
+    def get_gain(self):
+        return self._gain
+
+    def _counts_option(self, config, name, default_name, lo, hi):
         # The configured value, else core's default_*; 0 is "not set".
         # Out of range is a config error that names the file to fix.
         big = 1 << 30
@@ -430,7 +476,8 @@ class LoadCellProbeConfigHelper:
                 "Option '%s' in section '%s' is %d counts, outside %d-%d "
                 "counts. Fix it in core.cfg"
                 % (default_name, config.get_name(), default, lo, hi))
-        value = config.getint(name, 0, minval=0, maxval=big) or default
+        value = (self._from_calibration(
+            config.getint(name, 0, minval=0, maxval=big)) or default)
         if value and not lo <= value <= hi:
             raise config.error(
                 "Option '%s' in section '%s' is %d counts, outside %d-%d "
@@ -1360,6 +1407,7 @@ class LoadCellProbingMove:
         self._trigger_delta = trigger_setup.get('trigger_delta_counts')
         self._trigger_press_dir = trigger_setup.get('press_direction')
 
+    # Counts at the config helper's REFERENCE_GAIN (64); scaled by the gain
     MAX_BASELINE_DRIFT_COUNTS = 100000
     # see note_baseline (it was z_move_leg_rate_counts, KAN-4364)
     BASELINE_DRIFT_RATE_COUNTS = 50000
@@ -1397,9 +1445,13 @@ class LoadCellProbingMove:
         # last accepted baseline, so a mesh whose drift once outran it is
         # not stuck on a stale zero for good.
         now = float(head[-1][0])
-        bound = self.MAX_BASELINE_DRIFT_COUNTS
+        # Both constants are counts at REFERENCE_GAIN
+        helper = getattr(self, '_config_helper', None)
+        gf = (float(helper.get_gain()) / helper.REFERENCE_GAIN
+              if hasattr(helper, 'get_gain') else 1.)
+        bound = self.MAX_BASELINE_DRIFT_COUNTS * gf
         if self._approx_tare_t is not None and now > self._approx_tare_t:
-            bound = max(bound, self.BASELINE_DRIFT_RATE_COUNTS
+            bound = max(bound, self.BASELINE_DRIFT_RATE_COUNTS * gf
                         * (now - self._approx_tare_t))
         # A tap that triggered almost immediately would put contact
         # samples in this window. A zero dragged toward the contact load
