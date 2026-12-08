@@ -257,6 +257,17 @@ steppersync_setup_movequeue(struct steppersync *ss, struct serialqueue *sq
     ss->num_move_clocks = move_num;
 }
 
+// Stop transmitting to the mcu's serial queue, which is about to be freed
+// (a non-critical mcu disconnected). Until steppersync_setup_movequeue()
+// gives this steppersync a new queue, the messages it would send are
+// discarded. The caller must detach before freeing the old queue: the
+// queue's teardown frees any messages already handed to it.
+void __visible
+steppersync_detach_movequeue(struct steppersync *ss)
+{
+    ss->sq = NULL;
+}
+
 // Set the conversion rate of 'print_time' to mcu clock
 void __visible
 steppersync_set_time(struct steppersync *ss, double time_offset
@@ -334,9 +345,13 @@ steppersync_flush(struct steppersync *ss, uint64_t move_clock)
         list_add_tail(&qm->node, &msgs);
     }
 
-    // Transmit commands
-    if (!list_empty(&msgs))
-        serialqueue_send_batch(ss->sq, ss->cq, &msgs);
+    // Transmit commands (or drop them while detached from the mcu)
+    if (!list_empty(&msgs)) {
+        if (ss->sq)
+            serialqueue_send_batch(ss->sq, ss->cq, &msgs);
+        else
+            message_queue_free(&msgs);
+    }
 }
 
 
