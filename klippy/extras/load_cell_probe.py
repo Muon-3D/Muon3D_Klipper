@@ -1446,7 +1446,7 @@ class LoadCellProbingMove:
         # not stuck on a stale zero for good.
         now = float(head[-1][0])
         # Both constants are counts at REFERENCE_GAIN
-        helper = self._config_helper
+        helper = getattr(self, '_config_helper', None)
         gf = (float(helper.get_gain()) / helper.REFERENCE_GAIN
               if hasattr(helper, 'get_gain') else 1.)
         bound = self.MAX_BASELINE_DRIFT_COUNTS * gf
