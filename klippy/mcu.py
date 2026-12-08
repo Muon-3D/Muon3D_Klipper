@@ -169,11 +169,20 @@ class MCU_trsync:
         self._stepper_stop_cmd = None
         self._trigger_completion = None
         self._home_end_clock = None
+        # Set by note_offline() when the mcu drops off its link; a
+        # reconnect (_build_config) makes a fresh trdispatch_mcu
+        self._offline = False
         mcu.register_config_callback(self._build_config)
+        register = getattr(mcu, 'register_trsync', None)
+        if register is not None:
+            register(self)
         printer = mcu.get_printer()
         printer.register_event_handler("klippy:shutdown", self._shutdown)
     def get_mcu(self):
         return self._mcu
+    def is_offline(self):
+        return (self._offline
+                or getattr(self._mcu, "non_critical_disconnected", False))
     def get_oid(self):
         return self._oid
     def get_command_queue(self):
@@ -218,6 +227,7 @@ class MCU_trsync:
             # Reconnect rebuilds config callbacks against a new serialqueue
             # while the owning TriggerDispatch persists across reconnects.
             ffi_lib.trdispatch_mcu_clear(self._trdispatch_mcu)
+        self._offline = False
         self._trdispatch_mcu = ffi_main.gc(ffi_lib.trdispatch_mcu_alloc(
             self._trdispatch, mcu._serial.get_serialqueue(), # XXX
             self._cmd_queue, self._oid, set_timeout_tag, trigger_tag,
@@ -227,6 +237,24 @@ class MCU_trsync:
         if tc is not None:
             self._trigger_completion = None
             tc.complete(False)
+    def note_offline(self):
+        # The mcu has dropped off its link and its serialqueue is about to
+        # be freed.  Detach it from the C dispatch first: a homing move in
+        # progress is ended now (the other mcus get trsync_trigger
+        # REASON_COMMS_TIMEOUT, so their steppers stop at once) and the
+        # dispatch never touches the dead queue again.  The move's host
+        # side is woken as a failure, as a comms timeout would.
+        self._offline = True
+        tdm = self._trdispatch_mcu
+        if tdm is not None:
+            ffi_main, ffi_lib = chelper.get_ffi()
+            ffi_lib.trdispatch_mcu_offline(tdm, self.REASON_COMMS_TIMEOUT)
+        tc = self._trigger_completion
+        if tc is not None:
+            self._trigger_completion = None
+            logging.info("trsync: MCU '%s' went offline during a homing"
+                         " move; stopping it", self._mcu.get_name())
+            self._reactor.async_complete(tc, True)
     def _handle_trsync_state(self, params):
         if not params['can_trigger']:
             tc = self._trigger_completion
@@ -269,6 +297,10 @@ class MCU_trsync:
         self._trigger_completion = None
         if self._mcu.is_fileoutput():
             return self.REASON_ENDSTOP_HIT
+        if self.is_offline():
+            # Nothing to ask: a query would only wait out its retries (or,
+            # mid-reconnect, a whole reconnect attempt) before failing
+            return self.REASON_COMMS_TIMEOUT
         params = self._trsync_query_cmd.send([self._oid,
                                               self.REASON_HOST_REQUEST])
         for s in self._steppers:
@@ -307,7 +339,15 @@ class TriggerDispatch:
                                      " multi-mcu shared axis")
     def get_steppers(self):
         return [s for trsync in self._trsyncs for s in trsync.get_steppers()]
+    def is_offline(self):
+        # True if any mcu taking part has dropped off its link
+        return any(trsync.is_offline() for trsync in self._trsyncs)
     def start(self, print_time):
+        for trsync in self._trsyncs:
+            if trsync.is_offline():
+                raise self._mcu.get_printer().command_error(
+                    "MCU '%s' is disconnected; cannot start a homing move"
+                    " that depends on it" % (trsync.get_mcu().get_name(),))
         reactor = self._mcu.get_printer().get_reactor()
         self._trigger_completion = reactor.completion()
         expire_timeout = TRSYNC_TIMEOUT
@@ -404,6 +444,11 @@ class MCU_endstop:
         return trigger_completion
     def home_wait(self, home_end_time):
         self._dispatch.wait_end(home_end_time)
+        if getattr(self._mcu, "non_critical_disconnected", False):
+            self._dispatch.stop()
+            cmderr = self._mcu.get_printer().command_error
+            raise cmderr("Communication timeout during homing: MCU '%s'"
+                         " disconnected" % (self._mcu.get_name(),))
         self._home_cmd.send([self._oid, 0, 0, 0, 0, 0, 0, 0])
         res = self._dispatch.stop()
         if res >= MCU_trsync.REASON_COMMS_TIMEOUT:
@@ -712,6 +757,9 @@ class MCURestartHelper:
             self._printer.register_event_handler("klippy:firmware_restart",
                                                  self._firmware_restart_bridge)
     def _disconnect(self):
+        note_offline = getattr(self._mcu, "note_trsyncs_offline", None)
+        if note_offline is not None:
+            note_offline()
         self._serial.disconnect()
     def _restart_arduino(self):
         logging.info("Attempting MCU '%s' reset", self._name)
@@ -982,6 +1030,12 @@ class MCUConnectHelper:
             return
         self._mcu.non_critical_disconnected = True
         self._mcu._connecting = False
+        # Before self._serial.disconnect() frees the serialqueue the C
+        # trigger dispatch still points at: ends any homing move this mcu
+        # takes part in, at once
+        note_offline = getattr(self._mcu, "note_trsyncs_offline", None)
+        if note_offline is not None:
+            note_offline()
         self._reconnect_delay = self.reconnect_interval
         self._reconnect_since = self._reactor.monotonic()
         # Stop any clock sync activity if the object supports it.
@@ -1465,6 +1519,8 @@ class MCU:
             self._name = self._name[4:]
         self.is_non_critical = False
         self.non_critical_disconnected = False
+        # Every MCU_trsync on this mcu (see note_trsyncs_offline)
+        self._trsyncs = []
         # Low-level connection and helpers
         self._conn_helper = MCUConnectHelper(config, self, clocksync)
         self._serial = self._conn_helper.get_serial()
@@ -1480,6 +1536,17 @@ class MCU:
         return self._name
     def get_printer(self):
         return self._printer
+    def register_trsync(self, trsync):
+        self._trsyncs.append(trsync)
+    def note_trsyncs_offline(self):
+        # Called just before this mcu's serialqueue is freed (a non-critical
+        # disconnect, a restart).  The C trigger dispatch holds raw pointers
+        # to it and must let go first; see MCU_trsync.note_offline.
+        for trsync in list(getattr(self, '_trsyncs', ())):
+            try:
+                trsync.note_offline()
+            except Exception:
+                logging.exception("trsync offline on MCU '%s'", self._name)
     def get_non_critical_reconnect_event_name(self):
         return self._conn_helper.get_non_critical_reconnect_event_name()
     def get_non_critical_disconnect_event_name(self):

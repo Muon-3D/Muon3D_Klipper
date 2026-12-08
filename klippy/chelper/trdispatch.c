@@ -29,18 +29,23 @@ struct trdispatch_mcu {
     struct command_queue *cq;
     uint32_t trsync_oid, set_timeout_msgtag, trigger_msgtag;
 
-    // Remaining fields protected by trdispatch lock
+    // Remaining fields protected by trdispatch lock.  sq is NULL once the
+    // mcu has gone offline (trdispatch_mcu_offline): its serialqueue is
+    // about to be freed and is never touched again.
     uint64_t last_status_clock, expire_clock;
     uint64_t expire_ticks, min_extend_ticks;
     struct clock_estimate ce;
+    uint32_t offline_reason;
 };
 
 // Send: trsync_trigger oid=%c reason=%c
 static void
-send_trsync_trigger(struct trdispatch_mcu *tdm)
+send_trsync_trigger(struct trdispatch_mcu *tdm, uint32_t reason)
 {
+    if (!tdm->sq)
+        return;
     uint32_t msg[3] = {
-        tdm->trigger_msgtag, tdm->trsync_oid, tdm->td->dispatch_reason
+        tdm->trigger_msgtag, tdm->trsync_oid, reason
     };
     struct queue_message *qm = message_alloc_and_encode(msg, ARRAY_SIZE(msg));
     serialqueue_send_one(tdm->sq, tdm->cq, qm);
@@ -50,6 +55,8 @@ send_trsync_trigger(struct trdispatch_mcu *tdm)
 static void
 send_trsync_set_timeout(struct trdispatch_mcu *tdm)
 {
+    if (!tdm->sq)
+        return;
     uint32_t msg[3] = {
         tdm->set_timeout_msgtag, tdm->trsync_oid, tdm->expire_clock
     };
@@ -74,7 +81,7 @@ handle_trsync_state(struct fastreader *fr, uint8_t *data, int len)
     // Process message
     struct trdispatch *td = tdm->td;
     pthread_mutex_lock(&td->lock);
-    if (!td->can_trigger)
+    if (!td->can_trigger || !tdm->sq)
         goto done;
 
     if (!can_trigger) {
@@ -82,12 +89,15 @@ handle_trsync_state(struct fastreader *fr, uint8_t *data, int len)
         td->can_trigger = 0;
         struct trdispatch_mcu *m;
         list_for_each_entry(m, &td->tdm_list, node) {
-            send_trsync_trigger(m);
+            send_trsync_trigger(m, td->dispatch_reason);
         }
         goto done;
     }
 
-    // mcu is still working okay - update last_status_clock
+    // mcu is still working okay - update last_status_clock.  An offline
+    // mcu keeps the last one it reported, so the minimum below never
+    // passes it: no other mcu's timeout is extended beyond what the offline
+    // one last acknowledged (fail safe).
     serialqueue_get_clock_est(tdm->sq, &tdm->ce);
     tdm->last_status_clock = clock_from_clock32(&tdm->ce, clock);
 
@@ -133,12 +143,25 @@ trdispatch_start(struct trdispatch *td, uint32_t dispatch_reason)
     }
     td->dispatch_reason = dispatch_reason;
     td->is_active = td->can_trigger = 1;
+    // A member that is already offline can never report: stop the others
+    // at once rather than run a test one mcu cannot take part in
+    struct trdispatch_mcu *tdm;
+    list_for_each_entry(tdm, &td->tdm_list, node) {
+        if (tdm->sq)
+            continue;
+        td->can_trigger = 0;
+        struct trdispatch_mcu *m;
+        list_for_each_entry(m, &td->tdm_list, node) {
+            send_trsync_trigger(m, tdm->offline_reason);
+        }
+        break;
+    }
     pthread_mutex_unlock(&td->lock);
 
     // Register handle_trsync_state message parser for each mcu
-    struct trdispatch_mcu *tdm;
     list_for_each_entry(tdm, &td->tdm_list, node) {
-        serialqueue_add_fastreader(tdm->sq, &tdm->fr);
+        if (tdm->sq)
+            serialqueue_add_fastreader(tdm->sq, &tdm->fr);
     }
 }
 
@@ -154,10 +177,12 @@ trdispatch_stop(struct trdispatch *td)
     td->is_active = 0;
     pthread_mutex_unlock(&td->lock);
 
-    // Unregister handle_trsync_state message parsers
+    // Unregister handle_trsync_state message parsers (an offline mcu's
+    // was removed when it went offline, and its serialqueue may be gone)
     struct trdispatch_mcu *tdm;
     list_for_each_entry(tdm, &td->tdm_list, node) {
-        serialqueue_rm_fastreader(tdm->sq, &tdm->fr);
+        if (tdm->sq)
+            serialqueue_rm_fastreader(tdm->sq, &tdm->fr);
     }
 }
 
@@ -240,11 +265,50 @@ trdispatch_mcu_setup(struct trdispatch_mcu *tdm
                      , uint64_t expire_ticks, uint64_t min_extend_ticks)
 {
     struct trdispatch *td = tdm->td;
+    if (!td)
+        return;
     pthread_mutex_lock(&td->lock);
     tdm->last_status_clock = last_status_clock;
     tdm->expire_clock = expire_clock;
     tdm->expire_ticks = expire_ticks;
     tdm->min_extend_ticks = min_extend_ticks;
-    serialqueue_get_clock_est(tdm->sq, &tdm->ce);
+    if (tdm->sq)
+        serialqueue_get_clock_est(tdm->sq, &tdm->ce);
     pthread_mutex_unlock(&td->lock);
+}
+
+// Note that an mcu has gone away (a non-critical mcu that dropped off its
+// serial link).  Must be called before its serialqueue is freed.
+//
+// If a test is running it ends now: every other mcu is sent trsync_trigger
+// with the given reason, so their steppers stop at once instead of when
+// their trsync timeout expires.  After this the dispatch never touches the
+// mcu's serialqueue again; the mcu stays in the list, with the last status
+// it reported, until a reconnect replaces it (trdispatch_mcu_clear).
+void __visible
+trdispatch_mcu_offline(struct trdispatch_mcu *tdm, uint32_t reason)
+{
+    if (!tdm || !tdm->td || !tdm->sq)
+        return;
+    struct trdispatch *td = tdm->td;
+    struct serialqueue *sq = tdm->sq;
+    pthread_mutex_lock(&td->lock);
+    int was_active = td->is_active;
+    tdm->offline_reason = reason;
+    if (td->is_active && td->can_trigger) {
+        td->can_trigger = 0;
+        struct trdispatch_mcu *m;
+        list_for_each_entry(m, &td->tdm_list, node) {
+            if (m != tdm)
+                send_trsync_trigger(m, reason);
+        }
+    }
+    tdm->sq = NULL;
+    tdm->cq = NULL;
+    pthread_mutex_unlock(&td->lock);
+    // Waits out a handle_trsync_state already running on this mcu's thread
+    // (it now sees sq == NULL and does nothing), so the queue is then safe
+    // to free
+    if (was_active)
+        serialqueue_rm_fastreader(sq, &tdm->fr);
 }
