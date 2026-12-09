@@ -578,6 +578,19 @@ class ProbePointsHelper:
         # slope.  Requires LIFTLAST=1 so every leg starts already clear of
         # the plate.  0 (the default) is the stock lift-then-travel.
         self.z_lead = 0.
+        # APPROACH_SLOPE=<mm per mm>: on legs between probe points, travel
+        # in one straight move from where the last tap left the nozzle
+        # (sample_retract_dist above the plate, so LIFTLAST=1 is required)
+        # to that height plus APPROACH_SLOPE x the leg's length, and start
+        # the next tap from there instead of from horizontal_move_z.  While
+        # the plate's slope along the leg stays below APPROACH_SLOPE the
+        # nozzle keeps at least sample_retract_dist of clearance over the
+        # whole leg (the plate can rise no faster than the nozzle does), and
+        # the next descent is that clearance plus at most twice the rise.
+        # Measured on bradawl (75 meshes, 1911 legs, 2026-12-09): steepest
+        # leg 0.018 mm/mm, tilt 1.0-1.3 mm per 100 mm.  Never above
+        # horizontal_move_z (the stock assumption).  0 (default) is off.
+        self.approach_slope = 0.
         self.probe_offsets = (0., 0., 0.)
         self.manual_results = []
     def minimum_points(self,n):
@@ -622,6 +635,17 @@ class ProbePointsHelper:
             )
             if handled:
                 return
+        if self.approach_slope > 0.:
+            # Slope-bound approach (see __init__).  The no-go callback above
+            # has already declined this leg.
+            curpos = self.printer.lookup_object('toolhead').get_position()
+            dx = nextpos[0] - curpos[0]
+            dy = nextpos[1] - curpos[1]
+            dist = math.sqrt(dx * dx + dy * dy)
+            top = curpos[2] + self.approach_slope * dist
+            top = min(top, max(self.horizontal_move_z, curpos[2]))
+            self._move([nextpos[0], nextpos[1], top], self.speed)
+            return
         if self.z_lead > 0.:
             # Z-leads travel (see __init__).  The no-go callback above has
             # already declined this leg, so nothing on it needs the full
@@ -666,13 +690,19 @@ class ProbePointsHelper:
         self.z_lead = _get_float(gcmd, 'ZLEAD', 0., minval=0.)
         if self.z_lead > 0. and not _get_int(gcmd, 'LIFTLAST', 0):
             raise gcmd.error("ZLEAD requires LIFTLAST=1")
+        self.approach_slope = _get_float(gcmd, 'APPROACH_SLOPE', 0.,
+                                         minval=0.)
+        if self.approach_slope > 0. and not _get_int(gcmd, 'LIFTLAST', 0):
+            raise gcmd.error("APPROACH_SLOPE requires LIFTLAST=1")
+        _folded = self.z_lead > 0. or self.approach_slope > 0.
         probe_session = probe.start_probe_session(gcmd)
         probe_num = 0
         while 1:
-            if (not self.z_lead or not probe_num
+            if (not _folded or not probe_num
                     or probe_num >= len(self.probe_points)):
                 # stock: lift to horizontal_move_z before the travel.  With
-                # ZLEAD the lift is folded into the travel by _move_next;
+                # ZLEAD or APPROACH_SLOPE the lift is folded into the travel
+                # by _move_next;
                 # the first point and the end-of-pass lift stay as stock.
                 self._raise_tool(not probe_num)
             if probe_num >= len(self.probe_points):
