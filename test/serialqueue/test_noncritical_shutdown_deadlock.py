@@ -51,6 +51,9 @@ class FakePrinter:
         self.events = []
     def send_event(self, name, *args):
         self.events.append(name)
+    def lookup_object(self, name, default=None):
+        # No motion_queuing (or anything else) in this test
+        return default
 
 
 class FakeMCU:

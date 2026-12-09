@@ -1038,6 +1038,13 @@ class MCUConnectHelper:
             note_offline()
         self._reconnect_delay = self.reconnect_interval
         self._reconnect_since = self._reactor.monotonic()
+        # The mcu's steppersync points at the serialqueue that
+        # disconnect() below frees: detach it first, or the next step flush
+        # (any print with extruder moves queued) writes into freed memory
+        # and klippy hangs or segfaults.
+        motion_queuing = self._printer.lookup_object('motion_queuing', None)
+        if motion_queuing is not None:
+            motion_queuing.detach_mcu_movequeue(self._mcu)
         # Stop any clock sync activity if the object supports it.
         if hasattr(self._clocksync, "disconnect"):
             try:

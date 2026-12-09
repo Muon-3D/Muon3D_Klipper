@@ -167,6 +167,7 @@ $PYTHON test/serialqueue/test_noncritical_step_resume.py
 # The C trigger dispatch with a non-critical MCU dropping off mid-home:
 # real trdispatch.c over ptys to two simulated MCUs
 $PYTHON test/trdispatch/test_trsync_offline.py
+$PYTHON test/serialqueue/test_steppersync_detach.py
 finish_test serialqueue "Test serialqueue fd handling and reconnect back-off"
 
 # MUON: FIRMWARE_RESTART after an e-stop cannot hang klippy (KAN-1362).

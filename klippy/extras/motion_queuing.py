@@ -110,6 +110,15 @@ class PrinterMotionQueuing:
             offset, freq = mcu.calibrate_clock(self.last_step_gen_time,
                                                eventtime)
             ffi_lib.steppersync_set_time(ss, offset, freq)
+    def detach_mcu_movequeue(self, mcu):
+        # A non-critical mcu disconnected and its serialqueue is about to
+        # be freed. The steppersync holds a raw pointer to that queue, so
+        # stop it transmitting before the queue goes (until the next
+        # setup_mcu_movequeue). Messages for the absent mcu are dropped.
+        for ss_mcu, ss in self.steppersyncs:
+            if ss_mcu is mcu:
+                ffi_main, ffi_lib = chelper.get_ffi()
+                ffi_lib.steppersync_detach_movequeue(ss)
     def stats(self, eventtime):
         # Globally calibrate mcu clocks (and step generation clocks)
         sync_time = self.last_step_gen_time
