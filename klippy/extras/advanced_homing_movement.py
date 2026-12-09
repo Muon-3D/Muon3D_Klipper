@@ -6,6 +6,7 @@
 #   accelerometer_probe:x/y_virtual_endstop)
 #
 # License: GPLv3 (same as Klipper)
+import logging
 from . import homing as homing_mod
 
 TRINAMIC_DRIVERS = [
@@ -17,6 +18,9 @@ AXES = tuple(AXIS_INDEX.keys())
 # AXIS_PROTECTED_MOVE BEYOND: how far past an axis limit a stop-finding
 # move may go, at most
 MAX_BEYOND = 10.
+# CUT_STROKE_MOVE: how close to the Y back stop the tap just found a move
+# may end, at least
+CUT_STROKE_STOP_GAP = 0.5
 ENDSTOP_SOURCES = ('tmc_virtual', 'configured')
 ENDSTOP_SOURCE_ALIASES = {
     'tmc': 'tmc_virtual',
@@ -69,6 +73,11 @@ class AxisAdvancedHomingMovement:
         # before it runs, so read it in a macro called after the move.
         self.last = self._new_result(None, None, None)
         self.count = 0
+        # A home since the last tap puts the Y frame on something other
+        # than the stop that tap found: CUT_STROKE_MOVE refuses until the
+        # next tap.
+        self.printer.register_event_handler(
+            'homing:home_rails_end', self._handle_home_rails_end)
 
         # Keep config for lazy axis initialization.
         self._config = config
@@ -84,6 +93,12 @@ class AxisAdvancedHomingMovement:
         self.gcode.register_command(
             'AXIS_PROTECTED_MOVE', self.cmd_AXIS_PROTECTED_MOVE,
             desc=self.cmd_AXIS_PROTECTED_MOVE_help)
+        self.gcode.register_command(
+            'CUT_STROKE_MOVE', self.cmd_CUT_STROKE_MOVE,
+            desc=self.cmd_CUT_STROKE_MOVE_help)
+
+    def _handle_home_rails_end(self, homing_state, rails):
+        self.last['stale'] = True
 
     def _new_result(self, command, axis, direction):
         # position is in printer coordinates, and None unless the axis was
@@ -344,6 +359,12 @@ class AxisAdvancedHomingMovement:
         "Params: AXIS=<X|Y|Z> DIR=MAX|MIN DIST=<mm> SPEED=<mm/s> "
         "BACKOFF=<mm> BACKOFF_SPEED=<mm/s> BEYOND=<mm>"
     )
+    cmd_CUT_STROKE_MOVE_help = (
+        "CUT_FILAMENT only: an XY move that may end behind Y position_min, "
+        "but never closer than %.1f mm to the Y back stop the last "
+        "AXIS_PROTECTED_MOVE AXIS=Y DIR=MIN found. "
+        "Params: STOP=<y> X=<mm> Y=<mm> F=<mm/min>" % (CUT_STROKE_STOP_GAP,)
+    )
 
     def _cmd_axis_park(self, gcmd, default_axis):
         axis = self._parse_axis(gcmd, default_axis)
@@ -601,6 +622,62 @@ class AxisAdvancedHomingMovement:
                     kin.clear_homing_state(axis)
                 except Exception:
                     pass
+
+    def cmd_CUT_STROKE_MOVE(self, gcmd):
+        # The cut stroke and the arm reset run 1 mm in front of the Y back
+        # stop, and on some printers the stop sits further behind
+        # position_min than that (bradawl: -2.37, position_min -0.3). The
+        # limit is there to keep prints off the stop, so it stays: this one
+        # move may pass it, and only towards a stop that was just found.
+        # The check is widened for the queueing of this move alone, so no
+        # coordinate frame changes and nothing after it can pass the limit.
+        stop = gcmd.get_float('STOP')
+        speed = gcmd.get_float('F', above=0.) / 60.
+        last = self.last
+        if (last.get('command') != 'AXIS_PROTECTED_MOVE'
+                or last.get('axis') != 'y' or last.get('direction') != 'min'
+                or not last.get('triggered') or last.get('stale')):
+            raise gcmd.error(
+                "CUT_STROKE_MOVE: no Y back stop was found by the last tap"
+                " (or Y was homed since), so no move may pass Y"
+                " position_min")
+        found = last.get('position')
+        if found is not None and abs(found - stop) > 0.01:
+            raise gcmd.error(
+                "CUT_STROKE_MOVE: STOP=%.3f is not the stop the tap found"
+                " (%.3f)" % (stop, found))
+        toolhead = self.printer.lookup_object('toolhead')
+        kin = toolhead.get_kinematics()
+        ks, axis_i, y_min, y_max = self._axis_bounds(kin, 'y')
+        homed = ks.get('homed_axes', '')
+        if 'x' not in homed or 'y' not in homed:
+            raise gcmd.error("CUT_STROKE_MOVE: X and Y must be homed")
+        cur = toolhead.get_position()
+        x = gcmd.get_float('X', cur[0])
+        y = gcmd.get_float('Y', cur[1])
+        if y < stop + CUT_STROKE_STOP_GAP - 1e-6:
+            raise gcmd.error(
+                "CUT_STROKE_MOVE: Y%.3f is within %.1f mm of the Y back stop"
+                " at %.3f" % (y, CUT_STROKE_STOP_GAP, stop))
+        if y < y_min - MAX_BEYOND:
+            raise gcmd.error(
+                "CUT_STROKE_MOVE: Y%.3f is more than %.1f mm behind"
+                " position_min (%.3f)" % (y, MAX_BEYOND, y_min))
+        limits = getattr(kin, 'limits', None)
+        if y >= y_min or limits is None:
+            # Inside the limits (or a kinematics without them): an
+            # ordinary move, checked as any other
+            toolhead.manual_move([x, y], speed)
+            return
+        saved = limits[axis_i]
+        limits[axis_i] = (y, saved[1])
+        try:
+            # check_move runs as the move is queued, inside this call
+            toolhead.manual_move([x, y], speed)
+        finally:
+            limits[axis_i] = saved
+        logging.info("CUT_STROKE_MOVE: to X%.3f Y%.3f, %.3f mm behind Y"
+                     " position_min (stop at %.3f)", x, y, y_min - y, stop)
 
     def cmd_AXIS_HOME_MOVE(self, gcmd):
         self._cmd_axis_park(gcmd, self.axis_default)

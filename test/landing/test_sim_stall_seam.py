@@ -116,6 +116,8 @@ class FakePrinter:
         return self.objects.get(name, default)
     def is_shutdown(self):
         return False
+    def register_event_handler(self, event, callback):
+        pass
 
 
 class FakeGcmd:

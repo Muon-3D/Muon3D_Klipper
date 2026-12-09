@@ -367,3 +367,9 @@ finish_test cut_filament_error "Test CUT_FILAMENT error re-enables contact_guard
 start_test cut_filament_bad_stop "Test refused CUT_FILAMENT still parks"
 $PYTHON test/contact_guard/test_cut_filament_bad_stop.py ${DICTDIR}
 finish_test cut_filament_bad_stop "Test refused CUT_FILAMENT still parks"
+
+# MUON: the cut stroke may pass Y position_min (bradawl's back stop sits
+# behind it), and only the cut stroke: reads the log like the test above.
+start_test cut_stroke_move "Test CUT_STROKE_MOVE passes position_min only for the cut"
+$PYTHON test/contact_guard/test_cut_stroke_move.py ${DICTDIR}
+finish_test cut_stroke_move "Test CUT_STROKE_MOVE passes position_min only for the cut"
