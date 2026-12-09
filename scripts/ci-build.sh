@@ -373,3 +373,9 @@ finish_test cut_filament_bad_stop "Test refused CUT_FILAMENT still parks"
 start_test cut_stroke_move "Test CUT_STROKE_MOVE passes position_min only for the cut"
 $PYTHON test/contact_guard/test_cut_stroke_move.py ${DICTDIR}
 finish_test cut_stroke_move "Test CUT_STROKE_MOVE passes position_min only for the cut"
+
+# MUON: the hot-first purge (hot_purge): heats, cools halfway, settles in
+# the band with the fan, records the nozzle's material, and backs itself up.
+start_test hot_purge "Test hot-first purge"
+$PYTHON test/hot_purge/test_hot_purge.py
+finish_test hot_purge "Test hot-first purge"
