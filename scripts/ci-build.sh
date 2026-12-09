@@ -254,6 +254,7 @@ $PYTHON test/tap_path/test_mcu_tare.py
 $PYTHON test/tap_path/test_retract_first.py
 $PYTHON test/tap_path/test_zlead.py
 $PYTHON test/tap_path/test_approach_slope.py
+$PYTHON test/tap_path/test_approach_fit.py
 finish_test stack_extras "Test heater hold, tap path and motor tune"
 
 # MUON: fail-closed dev-mode check; clients start only allowlisted commands
