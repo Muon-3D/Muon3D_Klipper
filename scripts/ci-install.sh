@@ -77,5 +77,10 @@ cd ${MAIN_DIR}
 # MUON: apt's virtualenv runs on the system python (3.14), so name the
 # 3.11 that setup-python put first on PATH explicitly.
 virtualenv -p "$(command -v python3)" ${BUILD_DIR}/python-env
+# MUON (2026-12-09): apt's virtualenv seeds the venv with Debian's patched
+# setuptools, whose install_lib asks for the Debian-only install_layout
+# option, so the legacy setup.py builds (cffi, markupsafe, python-can) fail.
+# Replace it with PyPI's, the version requirements already pin for 3.12+.
+${BUILD_DIR}/python-env/bin/pip install "setuptools==78.1.1" wheel
 ${BUILD_DIR}/python-env/bin/pip install -r ${MAIN_DIR}/scripts/klippy-requirements.txt
 ${BUILD_DIR}/python-env/bin/pip install -r ${MAIN_DIR}/scripts/tests-requirements.txt
