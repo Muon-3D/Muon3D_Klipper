@@ -854,7 +854,10 @@ def line_for(entry, end=1):
                    if k == 'ALGORITHM' else '+' if k == 'Z' else 'PAUSE'
                    if k == 'MACRO' else '5'
                    if k == 'LAYER' else 'normal'
-                   if k == 'MODE' else '1,2')
+                   if k == 'MODE' else 'E8A53B'
+                   if k == 'COLOUR' else 'Galaxy (1 kg)'
+                   if k == 'NAME' else 'user'
+                   if k == 'SOURCE' else '1,2')
         else:
             val = v.replace('*', 'X')
         if traditional and v == '*':
