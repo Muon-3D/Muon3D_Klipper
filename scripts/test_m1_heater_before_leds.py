@@ -122,7 +122,7 @@ class M1:
         self.real_currents = real_currents
         if real_cut:
             stubs = tuple(n for n in STUBS if n != 'CUT_FILAMENT') + (
-                'PARK_PRINTER', 'SET_TMC_CURRENT')
+                'PARK_PRINTER', 'SET_TMC_CURRENT', 'CUT_STROKE_MOVE')
         if real_currents:
             stubs = tuple(n for n in stubs if n != '_HOMING_CURRENT')
         self.stubs = stubs
@@ -1840,14 +1840,15 @@ class RefusedCutStillParks(_M1TestCase):
         # burst_time. A press that raises never reaches the macro's own
         # restore: the safe park's _HOMING_CURRENT RESTORE=1 must end it.
         m = self.make(-0.8, real_currents=True)
-        m.raising_lines.add('G1 X130.5')
+        m.raising_lines.add('CUT_STROKE_MOVE STOP=-0.8 X=130.5')
         m.run('PRINT_END')
         cur = m.currents()
         for axis in ('stepper_x', 'stepper_y'):
             self.assertEqual(cur[axis], [0.6, 0.8, 2.0, 0.8], axis)
         t = m.timeline
         burst = t.index('SET_TMC_CURRENT STEPPER=stepper_y CURRENT=2.0')
-        self.assertLess(burst, t.index('G1 X130.5 Y0.2 F600'))
+        self.assertLess(burst, t.index(
+            'CUT_STROKE_MOVE STOP=-0.8 X=130.5 Y=0.2 F=600'))
         self.assertTrue(m.printer.lookup_object('print_end_park')
                         .get_status(0)['failed'])
         self.assertTrue(m.guard['enabled'])
