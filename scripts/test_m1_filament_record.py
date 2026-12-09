@@ -285,6 +285,30 @@ class ClearHandEditedRecord(FilamentTestCase):
         self.assertEqual(rec['source'], 'user')
 
 
+class ClearControlCharacters(FilamentTestCase):
+    # A raw SAVE_VARIABLE can store a newline or other control character;
+    # UNLOAD_FILAMENT must still finish and the record must be cleared.
+    seed = {'muon_material': 'PL\nA\r\x01', 'muon_material_colour': 'e8a53b\n'}
+
+    def test_unload_with_a_legacy_newline_completes(self):
+        self.run_('UNLOAD_FILAMENT TEMP=250')
+        self.assertEqual(self.log.records, [])
+        self.assertEqual(self.rec(), record(loaded=False))
+
+
+class ClearRecordControlCharacters(FilamentTestCase):
+    seed = {'muon_filament': {
+        'v': 1, 'loaded': True, 'material': 'PL\nA', 'colour': '#e8a5\r3b',
+        'name': 'Sp\x00o\to\nl', 'source': 'user'}}
+
+    def test_clear_strips_control_characters(self):
+        self.run_('MUON_CLEAR_FILAMENT')
+        rec = self.rec()
+        self.assertIs(rec['loaded'], False)
+        self.assertEqual(rec['material'], 'PLA')
+        self.assertEqual(rec['name'], 'Spool')
+
+
 class ClearNonStringFields(FilamentTestCase):
     seed = {'muon_filament': {'v': 1, 'loaded': True, 'material': 5,
                               'colour': None, 'name': None}}
