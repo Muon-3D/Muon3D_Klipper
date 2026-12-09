@@ -516,8 +516,8 @@ class ResonanceTester:
                 best_shaper = next(sh for sh in all_shapers
                                    if sh.name == shaper_type)
                 gcmd.respond_info(
-                        "Using shaper_type_%s = %s (SHAPER_TYPE), shaper_freq_%s"
-                        " = %.1f Hz (vibrations = %.1f%%, smoothing ~= %.3f)"
+                        "Using shaper_type_%s = %s (SHAPER_TYPE),"
+                        " shaper_freq_%s = %.1f Hz (vibrations = %.1f%%, smoothing ~= %.3f)"
                         % (axis_name, best_shaper.name, axis_name,
                            best_shaper.freq, best_shaper.vibrs * 100.,
                            best_shaper.smoothing))
