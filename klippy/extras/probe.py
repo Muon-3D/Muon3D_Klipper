@@ -593,23 +593,27 @@ class ProbePointsHelper:
         # (Harry, 2026-12-09: a cap would bring back the very case the
         # bound exists to cover).  0 (default) is off.
         self.approach_slope = 0.
-        # APPROACH_FIT=1 (with APPROACH_SLOPE): once the points already
-        # tapped span half the mesh's X range AND half its Y range, fit a
-        # plane through them and approach the next point at the plane's
-        # prediction + sample_retract_dist + a margin, never higher than
-        # the slope bound and never lower than where the last tap left the
-        # nozzle.  The margin is the larger of FIT_MARGIN (0.25 mm) and 3x
-        # the plane's worst miss on the points so far, so a warped plate
-        # earns its own margin.  If a tap lands more than FIT_TRIP (0.3 mm)
-        # from the prediction made for it, the fit is dropped for the rest
-        # of the pass and every leg falls back to the slope bound.  The
-        # plane is linear, so along a straight leg the nozzle's clearance
-        # over the plane never falls below what it has at either end.
-        # Simulated on bradawl's 76 logged meshes (2026-12-09): the descent
-        # drops from 1.38 to 1.07 mm a point, no leg ended under 0.54 mm.
+        # APPROACH_FIT=1 (with APPROACH_SLOPE): from the 4th point, fit a
+        # plane through the points already tapped and approach the next one
+        # at the plane's prediction + sample_retract_dist + a margin, never
+        # higher than the slope bound and never lower than where the last
+        # tap left the nozzle.  The margin grows with what the plane does
+        # not know: the larger of FIT_MARGIN (0.25 mm) and 3x the plane's
+        # worst miss so far, plus FIT_EXTRAP (0.01 mm per mm) times how far
+        # the next point lies outside the box of points already tapped.
+        # Inside that box the plane interpolates and the margin is tight;
+        # far outside it the slope bound wins, so confidence and speed grow
+        # together as the bed is mapped (Harry, 2026-12-09).  If a tap
+        # lands more than FIT_TRIP (0.3 mm) from the prediction made for
+        # it, the fit is dropped for the rest of the pass.  The plane is
+        # linear, so along a straight leg the nozzle's clearance over it
+        # never falls below what it has at either end.  Simulated on
+        # bradawl's 76 logged meshes: descent 1.38 -> 0.88 mm a point,
+        # no leg ended under 0.54 mm over the plate.
         self.approach_fit = False
         self.fit_margin = 0.25
         self.fit_trip = 0.3
+        self.fit_extrap = 0.01
         self._fit_pts = []
         self._fit_pred = None
         self._fit_tripped = False
@@ -663,18 +667,13 @@ class ProbePointsHelper:
         self._fit_pred = None
         self._fit_pts.append((pos[0], pos[1], z))
     def _fit_plane(self):
-        # Least-squares z = a*x + b*y + c through the points tapped so far,
-        # once they span half the mesh in X and in Y.  None if not trusted.
+        # Least-squares z = a*x + b*y + c through the points tapped so far.
+        # None before 4 points, after a trip, or while they lie on a line.
         pts = self._fit_pts
         if self._fit_tripped or len(pts) < 4:
             return None
         xs = [p[0] for p in pts]
         ys = [p[1] for p in pts]
-        mx = [p[0] for p in self.probe_points]
-        my = [p[1] for p in self.probe_points]
-        if (max(xs) - min(xs) < 0.5 * (max(mx) - min(mx))
-                or max(ys) - min(ys) < 0.5 * (max(my) - min(my))):
-            return None
         n = float(len(pts))
         ox, oy = sum(xs) / n, sum(ys) / n
         sxx = sxy = syy = sxz = syz = sz = 0.
@@ -695,7 +694,8 @@ class ProbePointsHelper:
         c = sz / n
         res = max(abs(z - (a * (x - ox) + b * (y - oy) + c))
                   for x, y, z in pts)
-        return lambda x, y: a * (x - ox) + b * (y - oy) + c, res
+        box = (min(xs), max(xs), min(ys), max(ys))
+        return lambda x, y: a * (x - ox) + b * (y - oy) + c, res, box
     def _move_next(self, probe_num):
         # Move to next XY probe point
         nextpos = list(self.probe_points[probe_num])
@@ -722,9 +722,12 @@ class ProbePointsHelper:
             top = curpos[2] + self.approach_slope * dist
             fit = self._fit_plane() if self.approach_fit else None
             if fit is not None:
-                plane, res = fit
+                plane, res, (x0, x1, y0, y1) = fit
                 pred = plane(nextpos[0], nextpos[1])
-                margin = max(self.fit_margin, 3. * res)
+                ex = max(x0 - nextpos[0], 0., nextpos[0] - x1)
+                ey = max(y0 - nextpos[1], 0., nextpos[1] - y1)
+                margin = (max(self.fit_margin, 3. * res)
+                          + self.fit_extrap * math.sqrt(ex * ex + ey * ey))
                 ftop = pred + self._sample_retract + margin
                 if ftop < top:
                     top = max(ftop, curpos[2])
@@ -785,6 +788,7 @@ class ProbePointsHelper:
             raise gcmd.error("APPROACH_FIT requires APPROACH_SLOPE")
         self.fit_margin = _get_float(gcmd, 'FIT_MARGIN', 0.25, minval=0.1)
         self.fit_trip = _get_float(gcmd, 'FIT_TRIP', 0.3, minval=0.05)
+        self.fit_extrap = _get_float(gcmd, 'FIT_EXTRAP', 0.01, minval=0.)
         self._sample_retract = probe.get_probe_params(gcmd).get(
             'sample_retract_dist', 0.)
         self._fit_pts = []

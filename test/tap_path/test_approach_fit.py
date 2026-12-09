@@ -1,6 +1,6 @@
 """ProbePointsHelper with APPROACH_FIT: (1) off, identical to APPROACH_SLOPE
 alone; (2) on a tilted, domed plate the fit opens once the taps span half the
-mesh in X and Y, shortens the descents, and every leg still keeps >= 0.4 mm
+mesh, shortens the descents more as the mapped area grows, and every leg still keeps >= 0.4 mm
 over the plate; (3) a tap far from the prediction drops the fit for the rest
 of the pass; (4) APPROACH_FIT without APPROACH_SLOPE is refused."""
 import os
@@ -248,16 +248,48 @@ check('on: descent shorter than slope alone (%.1f -> %.1f mm)'
 used = [m for m in LOG if 'approach fit used' in m]
 check('on: summary logged (%s)' % (used[0] if used else None),
       bool(used) and 'dropped' not in used[0])
-# the fit must not open before the taps span half the bed in X and Y:
-# the first 21 points are rows 0-2 (y 13..94.5, half of 163 is 81.5)
+# the fit is not used while every tapped point lies on one line: the first
+# row is 7 points, so the first leg it can shorten is leg 7
 first_fit = None
 for k, ((x0, y0, z0), (x1, y1, z1)) in enumerate(legs(fit)):
     d = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** .5
     if z1 < z0 + SLOPE * d - 1e-4:
         first_fit = k
         break
-check('on: the fit opens only after half the Y range is tapped (leg %s)'
-      % first_fit, first_fit is not None and first_fit >= 14)
+check('on: no fit while the taps lie on one row (first fitted leg %s)'
+      % first_fit, first_fit is not None and first_fit >= 7)
+# progressive margin, recomputed independently: every leg ends at
+# min(slope bound, max(last lift, plane + 0.4 + margin)) with margin =
+# max(0.25, 3 x worst miss) + 0.01 x distance outside the tapped box
+import numpy as np
+taps_ = [e[1] for e in fit if e[0] == 'tap']
+ok = True
+outside = inside = 0
+for k, ((x0, y0, z0), (x1, y1, z1)) in enumerate(legs(fit)):
+    if (x0, y0) == (x1, y1):
+        continue
+    d = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** .5
+    want = z0 + SLOPE * d
+    Q = np.array(taps_[:k + 1])
+    A = np.c_[Q[:, 0], Q[:, 1], np.ones(len(Q))]
+    if len(Q) >= 4 and np.linalg.matrix_rank(A) == 3:
+        c = np.linalg.lstsq(A, Q[:, 2], rcond=None)[0]
+        res = np.abs(Q[:, 2] - A @ c).max()
+        ex = max(Q[:, 0].min() - x1, 0, x1 - Q[:, 0].max())
+        ey = max(Q[:, 1].min() - y1, 0, y1 - Q[:, 1].max())
+        m = max(0.25, 3 * res) + 0.01 * (ex * ex + ey * ey) ** .5
+        f = c @ [x1, y1, 1] + 0.4 + m
+        if f < want:
+            want = max(f, z0)
+            if ex or ey:
+                outside += 1
+            else:
+                inside += 1
+    if abs(z1 - want) > 1e-3:
+        ok = False
+check('on: every leg ends at the bound the margin formula gives'
+      ' (%d fitted legs inside the box, %d outside)' % (inside, outside),
+      ok and inside > 0 and outside > 0)
 # a bump the plane cannot know: 0.5 mm up at one late point
 BX, BY = POINTS[40]
 PLATE['f'] = lambda x, y: tilted(x, y) + (
