@@ -10,6 +10,11 @@ import serialhdl, msgproto, pins, chelper, clocksync
 class error(Exception):
     pass
 
+# MUON: the MCU answered but is shut down. On a non-critical reconnect that
+# means it needs a reset before it can be configured again.
+class shutdown_error(error):
+    pass
+
 # Minimum time host needs to get scheduled events queued into mcu
 MIN_SCHEDULE_TIME = 0.100
 # The maximum number of clock cycles an MCU is expected
@@ -832,6 +837,18 @@ class MCURestartHelper:
             logging.info("openocd output: %s", output.strip())
         if proc.returncode:
             raise subprocess.CalledProcessError(proc.returncode, cmd, output)
+    def reset_shutdown_mcu(self):
+        # MUON: for the non-critical reconnect (see shutdown_error). The
+        # "reset" command is accepted in shutdown and needs no openocd; use
+        # swdio only when the firmware has no reset command.
+        self._mcu_identify()
+        if ((self._reset_cmd is not None or self._config_reset_cmd is not None)
+                and self._clocksync.is_active()):
+            self._restart_via_command()
+        elif self._restart_method == 'swdio':
+            self._restart_via_swdio()
+        else:
+            logging.info("No way to reset shut down MCU '%s'", self._name)
     def _firmware_restart(self, force=False):
         if self._is_mcu_bridge and not force:
             return
@@ -1110,6 +1127,19 @@ class MCUConnectHelper:
             logging.info("Non-critical MCU '%s' reconnect failed: %s",
                          self._name, str(e))
             self._mcu.non_critical_disconnected = True
+            if isinstance(e, shutdown_error):
+                # MUON: it answered but is shut down, and stays that way
+                # until reset: every later attempt would identify it and fail
+                # here again. On cutter (2026-12-09) a toolhead that rebooted
+                # itself after a fault took a load cell query meant for its
+                # old configuration ("Invalid oid type") and never came back.
+                try:
+                    self._restart_helper.reset_shutdown_mcu()
+                except Exception:
+                    logging.exception("Non-critical MCU '%s' reset after"
+                                      " shutdown failed", self._name)
+                # The usual back-off: a toolhead that shuts down again on
+                # every config must not be reset every interval for ever.
             return eventtime + self._next_reconnect_delay()
         finally:
             self._mcu._connecting = False
@@ -1428,11 +1458,12 @@ class MCUConfigHelper:
             return { 'is_config': 0, 'move_count': 500, 'crc': 0 }
         config_params = get_config_cmd.send()
         if self._conn_helper.is_shutdown():
-            raise error("MCU '%s' error during config: %s" % (
+            raise shutdown_error("MCU '%s' error during config: %s" % (
                 self._name, self._conn_helper.get_shutdown_msg()))
         if config_params['is_shutdown']:
-                raise error("Can not update MCU '%s' config as it is shutdown" % (
-                    self._name,))
+                raise shutdown_error(
+                    "Can not update MCU '%s' config as it is shutdown" % (
+                        self._name,))
         return config_params
     def _connect(self, allow_noncritical=False):
         # Non-critical MCUs are configured via reconnect workflow only.

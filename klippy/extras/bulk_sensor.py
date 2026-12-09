@@ -67,6 +67,18 @@ class BatchBulkHelper:
         if self.client_cbs:
             # New client started while in process of stopping
             self._start()
+    def mcu_lost(self):
+        # MUON: the sensor's MCU went away. Stop polling it now, without
+        # stop_cb (which would talk to it). Left running, the next poll
+        # could reach the MCU after it rebooted and before the reconnect
+        # configured it, and a query for an oid it does not have yet shuts
+        # it down ("Invalid oid type"). Clients re-subscribe as they do
+        # after any stop.
+        if self.batch_timer is not None:
+            self.printer.get_reactor().unregister_timer(self.batch_timer)
+            self.batch_timer = None
+        del self.client_cbs[:]
+        self.is_started = False
     def _mcu_disconnected(self):
         for _name, obj in self.printer.lookup_objects('mcu'):
             if getattr(obj, 'non_critical_disconnected', False):
