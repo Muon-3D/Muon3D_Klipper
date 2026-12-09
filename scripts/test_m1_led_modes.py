@@ -873,9 +873,26 @@ class ModeShowsWhenNoPrint(LedTestCase):
         self.assertEqual(self.leds.lit(), {'muon_mode'})
         self.assertEqual(self.leds.laststate(), 'LED_READY')
 
+    def test_a_grabbed_filament_ends_the_load_without_a_prompt(self):
+        # Harry, 2026-12-09: no Quick Load / Full Purge choice. A good grab
+        # goes straight to the Quick Load ending (its console line is what
+        # MuonUI waits for), with no prompt left open and no purge.
+        self.leds.run('LED_MODE MODE=status')
+        self.leds.printer.lookup_object('filament_grab').status.update(
+            {'result': 'grabbed', 'grabbed': True})
+        self.leds.stubbed.clear()
+        self.leds.run('FILAMENT_INSERT_SENSORLESS_RESULT')
+        lines = self.leds.stubbed
+        self.assertIn('RESPOND MSG="Quick load complete."', lines)
+        self.assertFalse([l for l in lines if 'Load Mode' in l
+                          or 'Full Purge' in l or 'prompt_show' in l], lines)
+        self.assertEqual(self.leds.laststate(), 'LED_READY')
+        self.assertEqual(self.leds.errors(), [])
+
     def test_after_a_dismissed_filament_prompt(self):
-        for prompt in ('FILAMENT_INSERT_MODE_PROMPT',
-                       'FILAMENT_INSERT_LOAD_FAILED_PROMPT'):
+        # The Load Mode prompt is gone (the insert flow finishes the load
+        # without asking); the Load Failed prompt is the one left.
+        for prompt in ('FILAMENT_INSERT_LOAD_FAILED_PROMPT',):
             with self.subTest(prompt=prompt):
                 self.leds.run('LED_MODE MODE=status')
                 self.leds.run(prompt)
@@ -1040,7 +1057,7 @@ class PromptAfterConnect(LedTestCase):
 
     def connect_with_prompt(self):
         self.leds.run('LED_CONNECTED')
-        self.leds.run('FILAMENT_INSERT_MODE_PROMPT')
+        self.leds.run('FILAMENT_INSERT_LOAD_FAILED_PROMPT')
 
     def test_connect_then_prompt(self):
         for mode, idle in (('status', 'ready'), ('solid', 'muon_mode')):
@@ -1079,7 +1096,7 @@ class BootOrder(unittest.TestCase):
 
     def connect_with_prompt(self, leds):
         leds.run('LED_CONNECTED')
-        leds.run('FILAMENT_INSERT_MODE_PROMPT')
+        leds.run('FILAMENT_INSERT_LOAD_FAILED_PROMPT')
 
     def test_restore_first(self):
         for mode, idle in (('status', 'ready'), ('solid', 'muon_mode')):
@@ -1216,7 +1233,7 @@ class PlateRemovalClears(LedTestCase):
                 self.assertEqual(self.leds.lit(), {'error'})
 
     def test_an_open_filament_prompt_keeps_its_glow(self):
-        self.leds.run('FILAMENT_INSERT_MODE_PROMPT')
+        self.leds.run('FILAMENT_INSERT_LOAD_FAILED_PROMPT')
         self.assertEqual(self.leds.lit(), {'info'})
         self.remove_plate()
         self.assertEqual(self.leds.lit(), {'info'})
