@@ -484,7 +484,9 @@ def test_wiring():
         h._name = 'toolhead'
         h._reactor = types.SimpleNamespace(monotonic=lambda: 1000.,
                                            update_timer=lambda *a: None)
-        h._printer = types.SimpleNamespace(send_event=lambda *a: None)
+        h._printer = types.SimpleNamespace(
+            send_event=lambda *a: None,
+            lookup_object=lambda name, default=None: default)
         h._mcu = types.SimpleNamespace(
             non_critical_disconnected=False, _connecting=False,
             note_trsyncs_offline=lambda: order.append('trsyncs offline'))
