@@ -59,5 +59,30 @@ class TestBatchErrorOnDisconnect(unittest.TestCase):
         self.assertIsNotNone(logs.records[0].exc_info)
 
 
+class TestMcuLost(unittest.TestCase):
+    # The ADS1220 calls this on its MCU's disconnect event, so no poll can
+    # reach the MCU between its reboot and the reconnect's config.
+    def test_mcu_lost_stops_polling_without_the_stop_callback(self):
+        unregistered, stopped = [], []
+        printer = Printer(True)
+        printer.unregister_timer = unregistered.append
+        h = bulk_sensor.BatchBulkHelper(printer, lambda e: None,
+                                        stop_cb=lambda: stopped.append(1))
+        h.is_started = True
+        h.batch_timer = 'timer'
+        h.client_cbs.append(lambda msg: True)
+        h.mcu_lost()
+        self.assertEqual(unregistered, ['timer'])
+        self.assertIsNone(h.batch_timer)
+        self.assertFalse(h.is_started)
+        self.assertEqual(h.client_cbs, [])
+        self.assertEqual(stopped, [])
+
+    def test_mcu_lost_when_not_running_is_harmless(self):
+        h = bulk_sensor.BatchBulkHelper(Printer(True), lambda e: None)
+        h.mcu_lost()
+        self.assertFalse(h.is_started)
+
+
 if __name__ == '__main__':
     unittest.main()

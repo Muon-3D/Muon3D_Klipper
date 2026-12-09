@@ -164,6 +164,7 @@ finish_test klippy "Test klippy import (Python3)"
 start_test serialqueue "Test serialqueue fd handling and reconnect back-off"
 $PYTHON test/serialqueue/test_fd_leak.py
 $PYTHON test/serialqueue/test_reconnect_backoff.py
+$PYTHON test/serialqueue/test_noncritical_shutdown_reset.py
 $PYTHON test/serialqueue/test_noncritical_shutdown_deadlock.py
 # restart_method: swdio waits for openocd through the reactor.
 $PYTHON test/serialqueue/test_swdio_restart.py

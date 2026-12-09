@@ -410,6 +410,9 @@ class MuonADS1220:
             hotend.note_chip_started()
     def _handle_disconnect(self):
         self.mode = MODE_OFF
+        # Stop the load cell stream's polling (bulk_sensor.mcu_lost says why)
+        self.batch_bulk.mcu_lost()
+        self.ffreader.note_end()
         for hotend in self.hotends:
             hotend.note_chip_lost()
 

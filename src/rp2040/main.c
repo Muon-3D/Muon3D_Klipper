@@ -18,6 +18,7 @@
 #if CONFIG_MACH_RP2040
 #include "hardware/structs/vreg_and_chip_reset.h" // vreg_and_chip_reset_hw
 #else
+#include "hardware/regs/addressmap.h" // XIP_NOCACHE_NOALLOC_BASE
 #include "hardware/structs/ticks.h" // ticks_hw
 #endif
 
@@ -182,6 +183,9 @@ clock_setup(void)
         ;
 #if CONFIG_MACH_RP2040
     watchdog_hw->tick = 1 | WATCHDOG_TICK_ENABLE_BITS;
+    // MUON: the tick is now 4x faster than watchdog_boot_arm() set it, so
+    // reload to give the rest of start-up ~700ms (watchdog.c says why).
+    watchdog_hw->load = 0xffffff;
 #else
     ticks_hw->ticks[TICK_WATCHDOG].cycles = 1;
     ticks_hw->ticks[TICK_WATCHDOG].ctrl = TICKS_WATCHDOG_CTRL_ENABLE_BITS;
@@ -191,10 +195,39 @@ clock_setup(void)
     enable_pclock(RESETS_RESET_IO_BANK0_BITS | RESETS_RESET_PADS_BANK0_BITS);
 }
 
+#if CONFIG_MACH_RP2040
+// MUON: reset_handler_stage_two() has just copied the whole firmware (code,
+// constants and data) from flash to RAM, still on the slow boot clock.
+// Read flash again, uncached, and compare. A mismatch means a corrupted
+// flash read (seen on M1 toolheads after a hot plug, watchdog.c has the
+// story) or a copy made from stale XIP cache lines after a cores-only
+// reset, so reset the whole chip rather than run it.
+// scratch[1] = 0x434bnnnn ("CK"), scratch[3] = the RAM address that differed.
+static void
+check_ram_image(void)
+{
+    extern uint32_t _data_start, _data_end, _data_flash;
+    volatile uint32_t *ram = &_data_start;
+    volatile uint32_t *flash = (void*)((uint32_t)&_data_flash
+                                       - XIP_BASE + XIP_NOCACHE_NOALLOC_BASE);
+    for (; ram < &_data_end; ram++, flash++)
+        if (*ram != *flash)
+            watchdog_chip_reset(1, 0x434b, (uint32_t)ram);
+}
+#endif
+
 // Main entry point - called from armcm_boot.c:ResetHandler()
-void
+// MUON: _ramfunc keeps it, and clock_setup() inlined into it, out of the
+// flash-resident boot section, so nothing runs from flash after the copy
+// to RAM. The switch to 200MHz used to happen with code still running
+// from flash, and that is where the corrupted reads hit.
+void _ramfunc
 armcm_main(void)
 {
+#if CONFIG_MACH_RP2040
+    watchdog_boot_arm();
+    check_ram_image();
+#endif
     enable_ram_vectortable();
     clock_setup();
     sched_main();

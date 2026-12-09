@@ -21,4 +21,9 @@ void bootrom_read_unique_id(uint8_t *out, uint32_t maxlen);
 #define UNIQSEC __FILE__ "." __stringify(__LINE__)
 #define _ramfunc noinline __section(".ramfunc." UNIQSEC)
 
+// watchdog.c
+void watchdog_boot_arm(void);
+void watchdog_chip_reset(int slot, uint32_t tag, uint32_t info)
+    __attribute__((noreturn));
+
 #endif // internal.h
