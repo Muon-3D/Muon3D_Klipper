@@ -383,3 +383,9 @@ finish_test cut_stroke_move "Test CUT_STROKE_MOVE passes position_min only for t
 start_test hot_purge "Test hot-first purge"
 $PYTHON test/hot_purge/test_hot_purge.py
 finish_test hot_purge "Test hot-first purge"
+
+# MUON: the load cell's filter design without SciPy (sos_design) matches
+# scipy.signal's, down to the fixed-point coefficients the MCU receives.
+start_test sos_design "Test SOS filter design matches SciPy"
+$PYTHON test/sos_design/test_sos_design.py
+finish_test sos_design "Test SOS filter design matches SciPy"
