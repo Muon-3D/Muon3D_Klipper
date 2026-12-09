@@ -73,6 +73,10 @@ $PYTHON scripts/test_m1_print_start_z_offset.py
 # KAN-742: the unlock press reports the contact_guard offset its retract
 # leaves, moves nothing, and never uses REZERO FORCE.
 $PYTHON scripts/test_m1_unlock_guard_offset.py
+# KAN-9485: the loaded filament record (muon_filament): set, clear, the
+# migration of the legacy muon_material* variables, and the unload and
+# runout hooks.
+$PYTHON scripts/test_m1_filament_record.py
 finish_test m1_led_modes "Test M1 LED macros"
 
 
