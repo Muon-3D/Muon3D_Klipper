@@ -1596,18 +1596,23 @@ class LoadCellProbingMove:
 
     # Seconds to wait before this tap's zero: tare_settle_time when the
     # toolhead has travelled in X/Y since the last tap, and never less than
-    # a SETTLE=<seconds> the command asks for.
+    # a SETTLE=<seconds> the command asks for.  TRAVEL_SETTLE=<seconds>
+    # replaces tare_settle_time for this command (bench comparisons).
     def _settle_before_zero(self, gcmd):
         settle = 0. if gcmd is None else gcmd.get_float('SETTLE', 0.)
+        travel_settle = self._tare_settle_time
+        if gcmd is not None:
+            travel_settle = gcmd.get_float('TRAVEL_SETTLE', travel_settle,
+                                           minval=0., maxval=1.)
         toolhead = self._printer.lookup_object('toolhead')
         pos = toolhead.get_position()
-        if self._tare_settle_time > 0.:
+        if travel_settle > 0.:
             last = self._last_tap_xy
             travelled = (last is None
                          or math.hypot(pos[0] - last[0], pos[1] - last[1])
                          > self._tare_settle_travel)
             if travelled:
-                settle = max(settle, self._tare_settle_time)
+                settle = max(settle, travel_settle)
         self._last_tap_xy = (pos[0], pos[1])
         return settle
 

@@ -578,6 +578,47 @@ class ProbePointsHelper:
         # slope.  Requires LIFTLAST=1 so every leg starts already clear of
         # the plate.  0 (the default) is the stock lift-then-travel.
         self.z_lead = 0.
+        # APPROACH_SLOPE=<mm per mm>: on legs between probe points, travel
+        # in one straight move from where the last tap left the nozzle
+        # (sample_retract_dist above the plate, so LIFTLAST=1 is required)
+        # to that height plus APPROACH_SLOPE x the leg's length, and start
+        # the next tap from there instead of from horizontal_move_z.  While
+        # the plate's slope along the leg stays below APPROACH_SLOPE the
+        # nozzle keeps at least sample_retract_dist of clearance over the
+        # whole leg (the plate can rise no faster than the nozzle does), and
+        # the next descent is that clearance plus at most twice the rise.
+        # Measured on bradawl (75 meshes, 1911 legs, 2026-12-09): steepest
+        # leg 0.018 mm/mm, tilt 1.0-1.3 mm per 100 mm.  Not capped at
+        # horizontal_move_z: a long leg rises as far as the bound asks
+        # (Harry, 2026-12-09: a cap would bring back the very case the
+        # bound exists to cover).  0 (default) is off.
+        self.approach_slope = 0.
+        # APPROACH_FIT=1 (with APPROACH_SLOPE): from the 4th point, fit a
+        # plane through the points already tapped and approach the next one
+        # at the plane's prediction + sample_retract_dist + a margin, never
+        # higher than the slope bound and never lower than where the last
+        # tap left the nozzle.  The margin grows with what the plane does
+        # not know: the larger of FIT_MARGIN (0.25 mm) and 3x the plane's
+        # worst miss so far, plus FIT_EXTRAP (0.01 mm per mm) times how far
+        # the next point lies outside the box of points already tapped.
+        # Inside that box the plane interpolates and the margin is tight;
+        # far outside it the slope bound wins, so confidence and speed grow
+        # together as the bed is mapped (Harry, 2026-12-09).  If a tap
+        # lands more than FIT_TRIP (0.3 mm) from the prediction made for
+        # it, the fit is dropped for the rest of the pass.  The plane is
+        # linear, so along a straight leg the nozzle's clearance over it
+        # never falls below what it has at either end.  Simulated on
+        # bradawl's 76 logged meshes: descent 1.38 -> 0.88 mm a point,
+        # no leg ended under 0.54 mm over the plate.
+        self.approach_fit = False
+        self.fit_margin = 0.25
+        self.fit_trip = 0.3
+        self.fit_extrap = 0.01
+        self._fit_pts = []
+        self._fit_pred = None
+        self._fit_tripped = False
+        self._fit_used = 0
+        self._sample_retract = 0.
         self.probe_offsets = (0., 0., 0.)
         self.manual_results = []
     def minimum_points(self,n):
@@ -608,12 +649,61 @@ class ProbePointsHelper:
         # Invoke callback
         res = self.finalize_callback(results)
         return res != "retry"
+    def _fit_note_tap(self, probe_num):
+        # Where the last tap touched, in the toolhead frame: LIFTLAST left
+        # the nozzle sample_retract_dist above it.
+        if probe_num == 0:
+            self._fit_pts = []
+            self._fit_pred = None
+            return
+        pos = self.printer.lookup_object('toolhead').get_position()
+        z = pos[2] - self._sample_retract
+        if (self._fit_pred is not None and not self._fit_tripped
+                and abs(z - self._fit_pred) > self.fit_trip):
+            self._fit_tripped = True
+            logging.info("probe: approach fit dropped at point %d: the tap"
+                         " was %.3f mm from the plane's %.3f", probe_num,
+                         z - self._fit_pred, self._fit_pred)
+        self._fit_pred = None
+        self._fit_pts.append((pos[0], pos[1], z))
+    def _fit_plane(self):
+        # Least-squares z = a*x + b*y + c through the points tapped so far.
+        # None before 4 points, after a trip, or while they lie on a line.
+        pts = self._fit_pts
+        if self._fit_tripped or len(pts) < 4:
+            return None
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        n = float(len(pts))
+        ox, oy = sum(xs) / n, sum(ys) / n
+        sxx = sxy = syy = sxz = syz = sz = 0.
+        for x, y, z in pts:
+            x -= ox
+            y -= oy
+            sxx += x * x
+            sxy += x * y
+            syy += y * y
+            sxz += x * z
+            syz += y * z
+            sz += z
+        det = sxx * syy - sxy * sxy
+        if det <= 1e-9 * max(1., sxx * syy):
+            return None
+        a = (sxz * syy - syz * sxy) / det
+        b = (syz * sxx - sxz * sxy) / det
+        c = sz / n
+        res = max(abs(z - (a * (x - ox) + b * (y - oy) + c))
+                  for x, y, z in pts)
+        box = (min(xs), max(xs), min(ys), max(ys))
+        return lambda x, y: a * (x - ox) + b * (y - oy) + c, res, box
     def _move_next(self, probe_num):
         # Move to next XY probe point
         nextpos = list(self.probe_points[probe_num])
         if self.use_offsets:
             nextpos[0] -= self.probe_offsets[0]
             nextpos[1] -= self.probe_offsets[1]
+        if self.approach_fit:
+            self._fit_note_tap(probe_num)
         if self.travel_callback is not None:
             curpos = self.printer.lookup_object('toolhead').get_position()
             handled = self.travel_callback(
@@ -622,6 +712,29 @@ class ProbePointsHelper:
             )
             if handled:
                 return
+        if self.approach_slope > 0.:
+            # Slope-bound approach (see __init__).  The no-go callback above
+            # has already declined this leg.
+            curpos = self.printer.lookup_object('toolhead').get_position()
+            dx = nextpos[0] - curpos[0]
+            dy = nextpos[1] - curpos[1]
+            dist = math.sqrt(dx * dx + dy * dy)
+            top = curpos[2] + self.approach_slope * dist
+            fit = self._fit_plane() if self.approach_fit else None
+            if fit is not None:
+                plane, res, (x0, x1, y0, y1) = fit
+                pred = plane(nextpos[0], nextpos[1])
+                ex = max(x0 - nextpos[0], 0., nextpos[0] - x1)
+                ey = max(y0 - nextpos[1], 0., nextpos[1] - y1)
+                margin = (max(self.fit_margin, 3. * res)
+                          + self.fit_extrap * math.sqrt(ex * ex + ey * ey))
+                ftop = pred + self._sample_retract + margin
+                if ftop < top:
+                    top = max(ftop, curpos[2])
+                    self._fit_used += 1
+                self._fit_pred = pred
+            self._move([nextpos[0], nextpos[1], top], self.speed)
+            return
         if self.z_lead > 0.:
             # Z-leads travel (see __init__).  The no-go callback above has
             # already declined this leg, so nothing on it needs the full
@@ -666,13 +779,31 @@ class ProbePointsHelper:
         self.z_lead = _get_float(gcmd, 'ZLEAD', 0., minval=0.)
         if self.z_lead > 0. and not _get_int(gcmd, 'LIFTLAST', 0):
             raise gcmd.error("ZLEAD requires LIFTLAST=1")
+        self.approach_slope = _get_float(gcmd, 'APPROACH_SLOPE', 0.,
+                                         minval=0.)
+        if self.approach_slope > 0. and not _get_int(gcmd, 'LIFTLAST', 0):
+            raise gcmd.error("APPROACH_SLOPE requires LIFTLAST=1")
+        self.approach_fit = bool(_get_int(gcmd, 'APPROACH_FIT', 0))
+        if self.approach_fit and self.approach_slope <= 0.:
+            raise gcmd.error("APPROACH_FIT requires APPROACH_SLOPE")
+        self.fit_margin = _get_float(gcmd, 'FIT_MARGIN', 0.25, minval=0.1)
+        self.fit_trip = _get_float(gcmd, 'FIT_TRIP', 0.3, minval=0.05)
+        self.fit_extrap = _get_float(gcmd, 'FIT_EXTRAP', 0.01, minval=0.)
+        self._sample_retract = probe.get_probe_params(gcmd).get(
+            'sample_retract_dist', 0.)
+        self._fit_pts = []
+        self._fit_pred = None
+        self._fit_tripped = False
+        self._fit_used = 0
+        _folded = self.z_lead > 0. or self.approach_slope > 0.
         probe_session = probe.start_probe_session(gcmd)
         probe_num = 0
         while 1:
-            if (not self.z_lead or not probe_num
+            if (not _folded or not probe_num
                     or probe_num >= len(self.probe_points)):
                 # stock: lift to horizontal_move_z before the travel.  With
-                # ZLEAD the lift is folded into the travel by _move_next;
+                # ZLEAD or APPROACH_SLOPE the lift is folded into the travel
+                # by _move_next;
                 # the first point and the end-of-pass lift stay as stock.
                 self._raise_tool(not probe_num)
             if probe_num >= len(self.probe_points):
@@ -692,6 +823,10 @@ class ProbePointsHelper:
             probe_session.run_probe(gcmd)
             probe_num += 1
         probe_session.end_probe_session()
+        if self.approach_fit:
+            logging.info("probe: approach fit used on %d leg(s)%s",
+                         self._fit_used, ", dropped part way"
+                         if self._fit_tripped else "")
     def _manual_probe_start(self):
         self._raise_tool(not self.manual_results)
         if len(self.manual_results) >= len(self.probe_points):
