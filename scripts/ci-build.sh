@@ -163,6 +163,7 @@ $PYTHON test/serialqueue/test_reconnect_backoff.py
 $PYTHON test/serialqueue/test_noncritical_shutdown_deadlock.py
 # restart_method: swdio waits for openocd through the reactor.
 $PYTHON test/serialqueue/test_swdio_restart.py
+$PYTHON test/serialqueue/test_noncritical_step_resume.py
 finish_test serialqueue "Test serialqueue fd handling and reconnect back-off"
 
 # MUON: FIRMWARE_RESTART after an e-stop cannot hang klippy (KAN-1362).

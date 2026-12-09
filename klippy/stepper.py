@@ -9,6 +9,8 @@ import chelper
 class error(Exception):
     pass
 
+NEVER = 9999999999999999.
+
 
 ######################################################################
 # Steppers
@@ -54,6 +56,9 @@ class MCU_stepper:
         self._stepper_kinematics = None
         self._itersolve_check_active = ffi_lib.itersolve_check_active
         self._trapq = ffi_main.NULL
+        # True while this stepper's non-critical mcu is disconnected: its
+        # stepper_kinematics is held off the trapq so no steps are generated
+        self._nc_parked = False
         printer.register_event_handler('klippy:connect',
                                        self._query_mcu_position)
         if getattr(self._mcu, "is_non_critical", False):
@@ -221,9 +226,21 @@ class MCU_stepper:
         if ret:
             logging.info("Unable to reset step queue for '%s' on disconnect",
                          self.get_name())
+        # Stop generating steps until the mcu is back. Steps generated now
+        # would be timed against the old mcu clock, which the rebooted mcu
+        # does not continue: the step queue would come back holding clocks
+        # far ahead of the new mcu ("Invalid sequence" at the next move).
+        self._park_trapq()
     def _handle_noncritical_reconnect(self):
         if self._mcu.non_critical_disconnected:
             return
+        ffi_main, ffi_lib = chelper.get_ffi()
+        # The mcu rebooted: its stepper starts from clock 0, as at startup.
+        # Nothing was queued while parked, so this reset has nothing to flush.
+        ret = ffi_lib.stepcompress_reset(self._stepqueue, 0)
+        if ret:
+            logging.info("Unable to reset step queue for '%s' on reconnect",
+                         self.get_name())
         try:
             self._query_mcu_position()
             logging.info("Synced stepper '%s' after non-critical reconnect",
@@ -231,6 +248,72 @@ class MCU_stepper:
         except Exception as e:
             logging.info("Unable to sync '%s' after reconnect: %s",
                          self.get_name(), str(e))
+        if self._nc_parked:
+            # Rejoin step generation from the next flush that can take it
+            motion_queuing = self._mcu.get_printer().lookup_object(
+                'motion_queuing')
+            motion_queuing.register_flush_callback(self._try_unpark,
+                                                   can_add_trapq=True)
+    def _park_trapq(self):
+        if self._nc_parked or self._stepper_kinematics is None:
+            return
+        ffi_main, ffi_lib = chelper.get_ffi()
+        ffi_lib.itersolve_set_trapq(self._stepper_kinematics, ffi_main.NULL,
+                                    self._step_dist)
+        self._nc_parked = True
+    def _rest_position(self, resume_time, margin):
+        # Return the trapq position at resume_time if this stepper's trapq
+        # is at rest there, else None. A move spanning resume_time cannot be
+        # resumed part way: the steps it owes for the outage (and any
+        # pressure advance smoothing) would all fall at one instant.
+        ffi_main, ffi_lib = chelper.get_ffi()
+        if self._trapq == ffi_main.NULL:
+            return None
+        count = 64
+        data = ffi_main.new('struct pull_move[%d]' % (count,))
+        n = ffi_lib.trapq_extract_old(self._trapq, data, count,
+                                      resume_time - margin, NEVER)
+        nxt = None
+        for i in range(n):
+            m = data[i]
+            if m.print_time < resume_time + margin:
+                # A move under way at the resume point: wait for it to end
+                return None
+            if nxt is None or m.print_time < nxt.print_time:
+                nxt = m
+        if nxt is not None:
+            # Rest until the next move: rejoin at its start
+            return (nxt.start_x, nxt.start_y, nxt.start_z)
+        n = ffi_lib.trapq_extract_old(self._trapq, data, 1, 0.,
+                                      resume_time - margin)
+        if not n:
+            # No movement on record either side: rejoin at the next move
+            return None
+        m = data[0]
+        dist = (m.start_v + .5 * m.accel * m.move_t) * m.move_t
+        return (m.start_x + m.x_r * dist, m.start_y + m.y_r * dist,
+                m.start_z + m.z_r * dist)
+    def _try_unpark(self, must_flush_time, max_step_gen_time):
+        motion_queuing = self._mcu.get_printer().lookup_object(
+            'motion_queuing')
+        if not self._nc_parked or self._mcu.non_critical_disconnected:
+            motion_queuing.unregister_flush_callback(self._try_unpark)
+            return
+        # Steps resume from the last step generation time
+        resume_time = motion_queuing.last_step_gen_time
+        margin = motion_queuing.get_kin_flush_delay()
+        pos = self._rest_position(resume_time, margin)
+        if pos is None:
+            return
+        motion_queuing.unregister_flush_callback(self._try_unpark)
+        self._nc_parked = False
+        ffi_main, ffi_lib = chelper.get_ffi()
+        ffi_lib.itersolve_set_trapq(self._stepper_kinematics, self._trapq,
+                                    self._step_dist)
+        self.set_position(pos)
+        logging.info("Stepper '%s' rejoined step generation at %.6f"
+                     " (position %.6f) after non-critical reconnect",
+                     self.get_name(), resume_time, pos[0])
     def _query_mcu_position(self):
         if self._mcu.is_fileoutput() or self._mcu.non_critical_disconnected:
             return
@@ -253,8 +336,10 @@ class MCU_stepper:
         ffi_main, ffi_lib = chelper.get_ffi()
         if tq is None:
             tq = ffi_main.NULL
-        ffi_lib.itersolve_set_trapq(self._stepper_kinematics,
-                                    tq, self._step_dist)
+        if not self._nc_parked:
+            # (While parked the new trapq is attached by _try_unpark)
+            ffi_lib.itersolve_set_trapq(self._stepper_kinematics,
+                                        tq, self._step_dist)
         old_tq = self._trapq
         self._trapq = tq
         return old_tq
