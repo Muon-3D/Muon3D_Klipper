@@ -220,6 +220,7 @@ defs_trdispatch = """
         , uint32_t set_timeout_msgtag, uint32_t trigger_msgtag
         , uint32_t state_msgtag);
     void trdispatch_mcu_clear(struct trdispatch_mcu *tdm);
+    void trdispatch_mcu_offline(struct trdispatch_mcu *tdm, uint32_t reason);
     void trdispatch_mcu_setup(struct trdispatch_mcu *tdm
         , uint64_t last_status_clock, uint64_t expire_clock
         , uint64_t expire_ticks, uint64_t min_extend_ticks);

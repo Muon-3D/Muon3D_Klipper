@@ -101,6 +101,15 @@ class PrinterMotionQueuing:
         ffi_lib.steppersync_setup_movequeue(ss, serialqueue, move_count)
         mcu_freq = float(mcu.seconds_to_clock(1.))
         ffi_lib.steppersync_set_time(ss, 0., mcu_freq)
+        if self.last_step_gen_time > 0.:
+            # A non-critical mcu (re)connecting while the printer runs.
+            # Offset 0 is only right before any motion: with print time
+            # already advanced it times steps thousands of seconds ahead
+            # until the next stats() call. Calibrate now instead.
+            eventtime = self.reactor.monotonic()
+            offset, freq = mcu.calibrate_clock(self.last_step_gen_time,
+                                               eventtime)
+            ffi_lib.steppersync_set_time(ss, offset, freq)
     def detach_mcu_movequeue(self, mcu):
         # A non-critical mcu disconnected and its serialqueue is about to
         # be freed. The steppersync holds a raw pointer to that queue, so

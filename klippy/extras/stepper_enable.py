@@ -75,6 +75,7 @@ class EnableTracking:
         self.callbacks = []
         self.is_enabled = False
         self._resync_needed = False
+        self._clamp_next_enable = False
         self.stepper.add_active_callback(self.motor_enable)
         mcu = self.stepper.get_mcu()
         if getattr(mcu, "is_non_critical", False):
@@ -100,6 +101,8 @@ class EnableTracking:
             self.stepper.add_active_callback(self.motor_enable)
             return
         if not self.is_enabled:
+            if self._clamp_next_enable:
+                print_time = self._clamp_enable_time(print_time)
             for cb in self.callbacks:
                 cb(print_time, True)
             self.enable.set_enable(print_time)
@@ -132,7 +135,26 @@ class EnableTracking:
         self.stepper.add_active_callback(self.motor_enable)
         logging.info("Marked stepper '%s' disabled due to non-critical disconnect",
                      self.stepper.get_name())
+    def _clamp_enable_time(self, print_time):
+        # The first activity after a reconnect can belong to a move that
+        # began before the disconnect. Its start time predates the rebooted
+        # mcu's clock (a negative clock: OverflowError in the flush handler,
+        # and a printer shutdown). Its steps resume at the step generation
+        # point, so enable there instead.
+        self._clamp_next_enable = False
+        printer = self.stepper.get_mcu().get_printer()
+        motion_queuing = printer.lookup_object('motion_queuing')
+        resume_time = motion_queuing.last_step_gen_time
+        if print_time < resume_time:
+            logging.info("Stepper '%s' enable moved from %.6f to %.6f after"
+                         " non-critical reconnect", self.stepper.get_name(),
+                         print_time, resume_time)
+            return resume_time
+        return print_time
     def _handle_noncritical_reconnect(self):
+        if getattr(self.stepper.get_mcu(), "non_critical_disconnected", False):
+            return
+        self._clamp_next_enable = True
         if not self._resync_needed:
             return
         mcu = self.stepper.get_mcu()

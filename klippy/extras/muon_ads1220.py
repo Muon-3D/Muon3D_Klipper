@@ -521,6 +521,11 @@ class MuonADS1220LoadCell:
         return self.chip.max_temperature_pause
     def get_range(self):
         return ADC_MIN, ADC_MAX
+    def get_gain(self):
+        # The load cell channel's PGA gain (1-128). Raw counts for one force
+        # scale with it, which load_cell_probe uses to carry count values
+        # saved at another gain (calibration_gain) over to this one.
+        return 1 << self.chip.gain
     def lookup_sensor_error(self, error_code):
         return SENSOR_ERRORS.get(error_code,
                                  "Unknown ADS1220 error %d" % (error_code,))
