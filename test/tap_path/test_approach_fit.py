@@ -1,8 +1,10 @@
 """ProbePointsHelper with APPROACH_FIT: (1) off, identical to APPROACH_SLOPE
-alone; (2) on a tilted, domed plate the fit opens once the taps span half the
-mesh, shortens the descents more as the mapped area grows, and every leg still keeps >= 0.4 mm
-over the plate; (3) a tap far from the prediction drops the fit for the rest
-of the pass; (4) APPROACH_FIT without APPROACH_SLOPE is refused."""
+alone; (2) on a tilted, domed plate the fit starts once the taps leave one
+row, shortens the descents, ends every leg where the margin formula says
+(tighter inside the tapped area, wider outside it), and every leg keeps
+>= 0.4 mm over the plate; (3) a tap far from its prediction drops the fit
+for the rest of the pass; (4) APPROACH_FIT without APPROACH_SLOPE is
+refused."""
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

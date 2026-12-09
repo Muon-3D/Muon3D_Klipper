@@ -2,7 +2,8 @@
 stock; (2) on, the taps are the same points, every leg between taps is one
 straight move that keeps >= sample_retract_dist above any plate whose slope is
 within the bound, and each descent starts no higher than the bound allows;
-(3) not capped at horizontal_move_z: a long leg rises as the bound asks; (4) no-go legs are left to the callback;
+(3) not capped at horizontal_move_z: a long leg rises as the bound asks;
+(4) no-go legs are left to the callback;
 (5) APPROACH_SLOPE without LIFTLAST is refused; (6) a plate steeper than the
 bound is the one case the guarantee does not cover, and the test shows it."""
 import os
