@@ -163,6 +163,7 @@ $PYTHON test/serialqueue/test_reconnect_backoff.py
 $PYTHON test/serialqueue/test_noncritical_shutdown_deadlock.py
 # restart_method: swdio waits for openocd through the reactor.
 $PYTHON test/serialqueue/test_swdio_restart.py
+$PYTHON test/serialqueue/test_noncritical_step_resume.py
 # The C trigger dispatch with a non-critical MCU dropping off mid-home:
 # real trdispatch.c over ptys to two simulated MCUs
 $PYTHON test/trdispatch/test_trsync_offline.py
