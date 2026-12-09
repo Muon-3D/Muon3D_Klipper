@@ -480,9 +480,18 @@ class Calibration(unittest.TestCase):
         for b in BOARDS:
             ps = macros_of(b)['gcode_macro PRINT_START']['gcode']
             self.assertRegex(ps, r'(?m)^\s*FINETUNE_RESONANCE STOW=0\s*$')
-            cal = macros_of(b)['gcode_macro FINETUNE_RESONANCE']['gcode']
-            self.assertEqual(len(re.findall(
-                r'(?m)^\s*SHAPER_CALIBRATE AXIS=\w .*STOW=0$', cal)), 4, b)
+            # The sweeps: in FINETUNE_RESONANCE itself, or (M1) in the
+            # _RESONANCE_SWEEP it calls through _RESONANCE_AXIS. Every one
+            # passes STOW=0.
+            ms = macros_of(b)
+            cal = ''.join(ms[n]['gcode'] for n in (
+                'gcode_macro FINETUNE_RESONANCE',
+                'gcode_macro _RESONANCE_SWEEP') if n in ms)
+            sweeps = re.findall(r'(?m)^\s*SHAPER_CALIBRATE .*$', cal)
+            self.assertTrue(sweeps, b)
+            for ln in sweeps:
+                self.assertRegex(ln, r'^\s*SHAPER_CALIBRATE AXIS=\S+ .*STOW=0$',
+                                 (b, ln))
             ens = macros_of(b)['gcode_macro _BED_MESH_ENSURE']['gcode']
             calls = [ln for ln in ens.splitlines()
                      if ln.strip().startswith('BED_MESH_CALIBRATE')]
