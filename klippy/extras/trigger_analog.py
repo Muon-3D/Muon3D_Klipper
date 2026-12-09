@@ -368,6 +368,14 @@ class MCU_trigger_analog:
         self._dispatch.wait_end(home_end_time)
         # trigger has happened, now to find out why...
         res = self._dispatch.stop()
+        if getattr(self._mcu, "non_critical_disconnected", False):
+            # The sensor's mcu went away mid-move.  The steppers were
+            # stopped by the trsync (its timeout, or note_offline); asking
+            # the dead mcu why would only wait out a query, or a whole
+            # reconnect attempt, and then report that instead.
+            raise self._printer.command_error(
+                "Communication timeout during homing: MCU '%s'"
+                " disconnected" % (self._mcu.get_name(),))
         # clear the homing state so it stops processing samples
         trigger_time = self._clear_home()
         if res >= mcu.MCU_trsync.REASON_COMMS_TIMEOUT:
