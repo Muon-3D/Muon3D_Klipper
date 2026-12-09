@@ -525,7 +525,9 @@ def test_wiring():
 
     # B6: trigger_analog.home_wait reports the disconnect at once, without
     # querying the dead MCU
-    import trigger_analog
+    # As klippy loads it (extras is a package: it imports sos_design
+    # relatively)
+    from extras import trigger_analog
     ta = object.__new__(trigger_analog.MCU_trigger_analog)
     ta._mcu = fake_mcu('toolhead', offline=True)
     ta._printer = types.SimpleNamespace(command_error=CommandError)
