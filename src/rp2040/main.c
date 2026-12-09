@@ -14,11 +14,11 @@
 #include "hardware/structs/xosc.h" // xosc_hw
 #include "internal.h" // enable_pclock
 #include "sched.h" // sched_main
+#include "hardware/regs/addressmap.h" // XIP_NOCACHE_NOALLOC_BASE
 
 #if CONFIG_MACH_RP2040
 #include "hardware/structs/vreg_and_chip_reset.h" // vreg_and_chip_reset_hw
 #else
-#include "hardware/regs/addressmap.h" // XIP_NOCACHE_NOALLOC_BASE
 #include "hardware/structs/ticks.h" // ticks_hw
 #endif
 
@@ -183,7 +183,7 @@ clock_setup(void)
         ;
 #if CONFIG_MACH_RP2040
     watchdog_hw->tick = 1 | WATCHDOG_TICK_ENABLE_BITS;
-    // MUON: the tick is now 4x faster than watchdog_boot_arm() set it, so
+    // MUON: the tick is now ~11x faster than watchdog_boot_arm() set it, so
     // reload to give the rest of start-up ~700ms (watchdog.c says why).
     watchdog_hw->load = 0xffffff;
 #else

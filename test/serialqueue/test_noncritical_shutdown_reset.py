@@ -98,6 +98,11 @@ def test_reconnect_resets_a_shut_down_mcu():
     assert nxt == 102., nxt
     assert h._mcu.non_critical_disconnected
     assert not h._mcu._connecting
+    # One that shuts down again every time backs off like any other
+    # failure, so it is not reset every interval for ever.
+    assert h.non_critical_recon_event(200.) == 204.
+    assert h.non_critical_recon_event(300.) == 308.
+    assert calls == ['reset'] * 3, calls
 
 
 def test_reconnect_other_errors_do_not_reset():

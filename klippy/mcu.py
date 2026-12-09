@@ -1138,7 +1138,8 @@ class MCUConnectHelper:
                 except Exception:
                     logging.exception("Non-critical MCU '%s' reset after"
                                       " shutdown failed", self._name)
-                return eventtime + self.reconnect_interval
+                # The usual back-off: a toolhead that shuts down again on
+                # every config must not be reset every interval for ever.
             return eventtime + self._next_reconnect_delay()
         finally:
             self._mcu._connecting = False
