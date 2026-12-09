@@ -1,6 +1,7 @@
 # FINETUNE_RESONANCE over a printer's life (see finetune_resonance.cfg). The
 # simulated X resonance is at 57.6 Hz, Y at 70 Hz. Full sweeps are X 30-90
-# and Y 45-115 Hz; narrow ones the stored peak +-10 Hz.
+# and Y 45-115 Hz; narrow ones the stored peak +-10 Hz. Every sweep fits the
+# axis's fixed shaper type (X ei, Y mzv): each logged sweep ends with it.
 DICTIONARY atmega2560.dict
 CONFIG finetune_resonance.cfg
 
@@ -8,8 +9,9 @@ CONFIG finetune_resonance.cfg
 # so both axes sweep their full band, and that becomes the reference.
 _RES_CLEAN
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:30.0-90.0 y:45.0-115.0"
+ASSERT_RES_SWEEPS WANT="x:30.0-90.0:ei y:45.0-115.0:mzv"
 ASSERT_RES_SAVED RESONANCE_PEAK_X=57.6 RESONANCE_FULL_PEAK_X=57.6 RESONANCE_POWER_X=1000 RESONANCE_NARROW_X=0
+ASSERT_RES_SAVED RESONANCE_SHAPER_X=55.6 RESONANCE_SHAPER_Y=68
 ASSERT_RES_SAVED RESONANCE_PEAK_Y=70 RESONANCE_FULL_PEAK_Y=70 RESONANCE_POWER_Y=5000 RESONANCE_NARROW_Y=0
 
 # The same session: the stored calibration is reused, nothing sweeps.
@@ -20,22 +22,25 @@ ASSERT_RES_SWEEPS WANT=""
 # The next session: narrow sweeps around the stored peaks, which pass.
 _RES_NEW_SESSION
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:47.6-67.6 y:60.0-80.0"
+ASSERT_RES_SWEEPS WANT="x:47.6-67.6:ei y:60.0-80.0:mzv"
 ASSERT_RES_SAVED RESONANCE_PEAK_X=57.6 RESONANCE_NARROW_X=1 RESONANCE_NARROW_Y=1
 
 # A small change (a belt retensioned): the narrow sweep follows it.
 _RES_NEW_SESSION
 _RES_SIM X_PEAK=61
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:47.6-67.6 y:60.0-80.0"
+ASSERT_RES_SWEEPS WANT="x:47.6-67.6:ei y:60.0-80.0:mzv"
 ASSERT_RES_SAVED RESONANCE_PEAK_X=61 RESONANCE_FULL_PEAK_X=57.6 RESONANCE_NARROW_X=2
+# The shaper is the full sweep's 55.6 Hz moved with the peak, not a refit
+# on the narrow window: 55.6 x 61 / 57.6.
+ASSERT_RES_APPLIED X=58.88 Y=68
 
 # A big change (the resonance left the window): the narrow sweep's peak is at
 # its edge, so X sweeps its full band at once and that is the new reference.
 _RES_NEW_SESSION
 _RES_SIM X_PEAK=75
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:51.0-71.0 x:30.0-90.0 y:60.0-80.0"
+ASSERT_RES_SWEEPS WANT="x:51.0-71.0:ei x:30.0-90.0:ei y:60.0-80.0:mzv"
 ASSERT_RES_SAVED RESONANCE_PEAK_X=75 RESONANCE_FULL_PEAK_X=75 RESONANCE_NARROW_X=0
 
 # A window on a side hump (inside the window, nowhere near the edge, but a
@@ -43,7 +48,7 @@ ASSERT_RES_SAVED RESONANCE_PEAK_X=75 RESONANCE_FULL_PEAK_X=75 RESONANCE_NARROW_X
 _RES_NEW_SESSION
 _RES_SIM X_SCALE=0.1
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:65.0-85.0 x:30.0-90.0 y:60.0-80.0"
+ASSERT_RES_SWEEPS WANT="x:65.0-85.0:ei x:30.0-90.0:ei y:60.0-80.0:mzv"
 _RES_SIM X_SCALE=1
 
 # bradawl on 9 Dec 2026: the stored X peak had walked to 149.8 Hz while the
@@ -53,7 +58,7 @@ FINETUNE_RESONANCE STOW=0
 _RES_NEW_SESSION
 SAVE_VARIABLE VARIABLE=resonance_peak_x VALUE=149.8
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:30.0-90.0 y:60.0-80.0"
+ASSERT_RES_SWEEPS WANT="x:30.0-90.0:ei y:60.0-80.0:mzv"
 ASSERT_RES_SAVED RESONANCE_PEAK_X=57.6
 
 # A printer whose X resonance really is outside the band: the full sweep
@@ -62,11 +67,11 @@ ASSERT_RES_SAVED RESONANCE_PEAK_X=57.6
 _RES_CLEAN
 _RES_SIM X_PEAK=85
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:30.0-90.0 y:45.0-115.0"
+ASSERT_RES_SWEEPS WANT="x:30.0-90.0:ei y:45.0-115.0:mzv"
 ASSERT_RES_SAVED RESONANCE_PEAK_X=85 RESONANCE_FULL_PEAK_X=85
 _RES_NEW_SESSION
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:75.0-95.0 y:60.0-80.0"
+ASSERT_RES_SWEEPS WANT="x:75.0-95.0:ei y:60.0-80.0:mzv"
 ASSERT_RES_SAVED RESONANCE_NARROW_X=1
 
 # The backstop: after full_every narrow sweeps, a full one.
@@ -75,7 +80,7 @@ FINETUNE_RESONANCE STOW=0
 _RES_NEW_SESSION
 SAVE_VARIABLE VARIABLE=resonance_narrow_x VALUE=25
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:30.0-90.0 y:60.0-80.0"
+ASSERT_RES_SWEEPS WANT="x:30.0-90.0:ei y:60.0-80.0:mzv"
 ASSERT_RES_SAVED RESONANCE_NARROW_X=0 RESONANCE_NARROW_Y=1
 
 # RESET_RESONANCE_CALIBRATION: the next request sweeps both full bands, even
@@ -85,10 +90,16 @@ FINETUNE_RESONANCE STOW=0
 RESET_RESONANCE_CALIBRATION
 _RES_SIM CLEAR=1
 FINETUNE_RESONANCE STOW=0
-ASSERT_RES_SWEEPS WANT="x:30.0-90.0 y:45.0-115.0"
+ASSERT_RES_SWEEPS WANT="x:30.0-90.0:ei y:45.0-115.0:mzv"
 ASSERT_RES_SAVED RESONANCE_VALID=1
 
 # FULL=1: both full bands, whatever is stored.
 _RES_SIM CLEAR=1
 FINETUNE_RESONANCE FULL=1 STOW=0
-ASSERT_RES_SWEEPS WANT="x:30.0-90.0 y:45.0-115.0"
+ASSERT_RES_SWEEPS WANT="x:30.0-90.0:ei y:45.0-115.0:mzv"
+
+# shaper_type_x empty: the fitter chooses freely again (no SHAPER_TYPE).
+SET_GCODE_VARIABLE MACRO=FINETUNE_RESONANCE VARIABLE=shaper_type_x VALUE='""'
+_RES_SIM CLEAR=1
+FINETUNE_RESONANCE FULL=1 STOW=0
+ASSERT_RES_SWEEPS WANT="x:30.0-90.0 y:45.0-115.0:mzv"

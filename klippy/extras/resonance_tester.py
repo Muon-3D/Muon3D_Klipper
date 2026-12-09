@@ -302,6 +302,9 @@ class ResonanceTester:
         self.gcode.register_command("SHAPER_CALIBRATE",
                                     self.cmd_SHAPER_CALIBRATE,
                                     desc=self.cmd_SHAPER_CALIBRATE_help)
+        self.gcode.register_command("APPLY_SHAPER_CALIBRATION",
+                                    self.cmd_APPLY_SHAPER_CALIBRATION,
+                                    desc=self.cmd_APPLY_SHAPER_CALIBRATION_help)
         self.printer.register_event_handler("klippy:connect", self.connect)
 
     def connect(self):
@@ -465,6 +468,17 @@ class ResonanceTester:
 
         max_smoothing = gcmd.get_float(
                 "MAX_SMOOTHING", self.max_smoothing, minval=0.05)
+        # MUON: SHAPER_TYPE=<type> applies that type at its best frequency,
+        # whatever the fitter would pick freely (which is still logged and
+        # published). Close scores make the free pick flip between types
+        # from one sweep to the next on the same printer (bradawl X,
+        # 2026-12-09: mzv, ei and 2hump_ei from near-identical data).
+        shaper_type = gcmd.get("SHAPER_TYPE", None)
+        if shaper_type is not None:
+            shaper_type = shaper_type.lower()
+            if shaper_type not in shaper_calibrate.AUTOTUNE_SHAPERS:
+                raise gcmd.error("SHAPER_TYPE must be one of %s" % (
+                    ', '.join(shaper_calibrate.AUTOTUNE_SHAPERS),))
 
         name_suffix = gcmd.get("NAME", time.strftime("%Y%m%d_%H%M%S"))
         if not self.is_valid_name_suffix(name_suffix):
@@ -497,8 +511,18 @@ class ResonanceTester:
                     "Recommended shaper_type_%s = %s, shaper_freq_%s = %.1f Hz"
                     % (axis_name, best_shaper.name,
                        axis_name, best_shaper.freq))
+            free_shaper = best_shaper
+            if shaper_type is not None:
+                best_shaper = next(sh for sh in all_shapers
+                                   if sh.name == shaper_type)
+                gcmd.respond_info(
+                        "Using shaper_type_%s = %s (SHAPER_TYPE), shaper_freq_%s"
+                        " = %.1f Hz (vibrations = %.1f%%, smoothing ~= %.3f)"
+                        % (axis_name, best_shaper.name, axis_name,
+                           best_shaper.freq, best_shaper.vibrs * 100.,
+                           best_shaper.smoothing))
             self._record_sweep(helper, axis_name, calibration_data[axis],
-                               best_shaper)
+                               best_shaper, free_shaper)
             if input_shaper is not None:
                 helper.apply_params(input_shaper, axis_name,
                                     best_shaper.name, best_shaper.freq)
@@ -512,7 +536,8 @@ class ResonanceTester:
         gcmd.respond_info(
             "The SAVE_CONFIG command will update the printer config file\n"
             "with these parameters and restart the printer.")
-    def _record_sweep(self, helper, axis_name, data, best_shaper):
+    def _record_sweep(self, helper, axis_name, data, best_shaper,
+                      free_shaper):
         # The swept window, and the strongest response inside it: outside
         # it the spectrum holds only what the sweep's edges leak.
         vib = self.generator.vibration_generator
@@ -531,14 +556,44 @@ class ResonanceTester:
             'peak_freq': round(peak_freq, 2), 'peak_power': peak_power,
             'shaper_type': best_shaper.name,
             'shaper_freq': round(float(best_shaper.freq), 2),
+            'shaper_vibrations': round(float(best_shaper.vibrs), 4),
+            'shaper_smoothing': round(float(best_shaper.smoothing), 4),
+            'free_shaper_type': free_shaper.name,
+            'free_shaper_freq': round(float(free_shaper.freq), 2),
             'count': self.sweep_count}
         logging.info("resonance_tester: %s sweep %.1f-%.1f Hz: peak %.1f Hz,"
-                     " power %.4g; shaper %s %.1f Hz", axis_name, start, end,
-                     peak_freq, peak_power, best_shaper.name,
-                     best_shaper.freq)
+                     " power %.4g; shaper %s %.1f Hz (free pick %s %.1f Hz)",
+                     axis_name, start, end, peak_freq, peak_power,
+                     best_shaper.name, best_shaper.freq, free_shaper.name,
+                     free_shaper.freq)
     def get_status(self, eventtime=None):
         return {'last_sweep': {a: dict(v)
                                for a, v in self.last_sweep.items()}}
+    cmd_APPLY_SHAPER_CALIBRATION_help = (
+        "Apply an input shaper and stage it for SAVE_CONFIG, as"
+        " SHAPER_CALIBRATE does with its result")
+    def cmd_APPLY_SHAPER_CALIBRATION(self, gcmd):
+        # MUON: FINETUNE_RESONANCE's narrow sweep sees only +-10 Hz, so a
+        # fit on it ignores what lies outside: on bradawl X it moved ei from
+        # 58 to 69 Hz, off X's 43 Hz shoulder (8.8 % of the X ringing left
+        # instead of 0.5 %). The full sweep sets the frequency, and the
+        # narrow one only moves it with the peak, through this command.
+        axis = gcmd.get("AXIS").lower()
+        if axis not in ('x', 'y'):
+            raise gcmd.error("AXIS must be X or Y")
+        shaper_type = gcmd.get("SHAPER_TYPE").lower()
+        if shaper_type not in shaper_calibrate.AUTOTUNE_SHAPERS:
+            raise gcmd.error("SHAPER_TYPE must be one of %s" % (
+                ', '.join(shaper_calibrate.AUTOTUNE_SHAPERS),))
+        shaper_freq = gcmd.get_float("SHAPER_FREQ", minval=5., maxval=300.)
+        helper = shaper_calibrate.ShaperCalibrate(self.printer)
+        input_shaper = self.printer.lookup_object('input_shaper', None)
+        if input_shaper is not None:
+            helper.apply_params(input_shaper, axis, shaper_type, shaper_freq)
+        helper.save_params(self.printer.lookup_object('configfile'), axis,
+                           shaper_type, shaper_freq)
+        gcmd.respond_info("Applied shaper_type_%s = %s, shaper_freq_%s ="
+                          " %.1f Hz" % (axis, shaper_type, axis, shaper_freq))
     cmd_MEASURE_AXES_NOISE_help = (
         "Measures noise of all enabled accelerometer chips")
     def cmd_MEASURE_AXES_NOISE(self, gcmd):
