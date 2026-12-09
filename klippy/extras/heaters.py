@@ -81,7 +81,10 @@ class Heater:
         self.mcu_pwm = ppins.setup_pin('pwm', heater_pin)
         pwm_cycle_time = config.getfloat('pwm_cycle_time', 0.100, above=0.,
                                          maxval=self.pwm_delay)
-        self.mcu_pwm.setup_cycle_time(pwm_cycle_time)
+        # MUON: a hardware PWM pin keeps its duty (at most max_power) if the
+        # mcu's core stops, where a software PWM pin freezes at 0% or 100%
+        hardware_pwm = config.getboolean('hardware_pwm', False)
+        self.mcu_pwm.setup_cycle_time(pwm_cycle_time, hardware_pwm)
         self.mcu_pwm.setup_max_duration(MAX_HEAT_TIME)
 
         ctrl = config.get('control')
