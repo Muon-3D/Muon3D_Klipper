@@ -283,6 +283,14 @@ class ResonanceTester:
         self.max_smoothing = config.getfloat('max_smoothing', None, minval=0.05)
         self.probe_points = config.getlists('probe_points', seps=(',', '\n'),
                                             parser=float, count=3)
+        # MUON: what the last SHAPER_CALIBRATE found on each axis, for
+        # macros (printer.resonance_tester.last_sweep.<axis>).
+        # FINETUNE_RESONANCE checks a narrow sweep against it: a peak at the
+        # edge of the swept window, or far weaker than the last full
+        # sweep's, means the window missed the resonance (bradawl,
+        # 2026-12-09: X sat at 149.8 Hz with the resonance at 57 Hz).
+        self.last_sweep = {}
+        self.sweep_count = 0
 
         self.gcode = self.printer.lookup_object('gcode')
         self.gcode.register_command("MEASURE_AXES_NOISE",
@@ -489,6 +497,8 @@ class ResonanceTester:
                     "Recommended shaper_type_%s = %s, shaper_freq_%s = %.1f Hz"
                     % (axis_name, best_shaper.name,
                        axis_name, best_shaper.freq))
+            self._record_sweep(helper, axis_name, calibration_data[axis],
+                               best_shaper)
             if input_shaper is not None:
                 helper.apply_params(input_shaper, axis_name,
                                     best_shaper.name, best_shaper.freq)
@@ -502,6 +512,33 @@ class ResonanceTester:
         gcmd.respond_info(
             "The SAVE_CONFIG command will update the printer config file\n"
             "with these parameters and restart the printer.")
+    def _record_sweep(self, helper, axis_name, data, best_shaper):
+        # The swept window, and the strongest response inside it: outside
+        # it the spectrum holds only what the sweep's edges leak.
+        vib = self.generator.vibration_generator
+        start, end = vib.freq_start, vib.freq_end
+        np = helper.numpy
+        bins, psd = data.freq_bins, data.psd_sum
+        inside = (bins >= start) & (bins <= end)
+        if inside.any():
+            i = int(np.argmax(np.where(inside, psd, -1.)))
+            peak_freq, peak_power = float(bins[i]), float(psd[i])
+        else:
+            peak_freq, peak_power = 0., 0.
+        self.sweep_count += 1
+        self.last_sweep[axis_name] = {
+            'freq_start': float(start), 'freq_end': float(end),
+            'peak_freq': round(peak_freq, 2), 'peak_power': peak_power,
+            'shaper_type': best_shaper.name,
+            'shaper_freq': round(float(best_shaper.freq), 2),
+            'count': self.sweep_count}
+        logging.info("resonance_tester: %s sweep %.1f-%.1f Hz: peak %.1f Hz,"
+                     " power %.4g; shaper %s %.1f Hz", axis_name, start, end,
+                     peak_freq, peak_power, best_shaper.name,
+                     best_shaper.freq)
+    def get_status(self, eventtime=None):
+        return {'last_sweep': {a: dict(v)
+                               for a, v in self.last_sweep.items()}}
     cmd_MEASURE_AXES_NOISE_help = (
         "Measures noise of all enabled accelerometer chips")
     def cmd_MEASURE_AXES_NOISE(self, gcmd):
