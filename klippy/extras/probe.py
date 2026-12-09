@@ -588,8 +588,10 @@ class ProbePointsHelper:
         # whole leg (the plate can rise no faster than the nozzle does), and
         # the next descent is that clearance plus at most twice the rise.
         # Measured on bradawl (75 meshes, 1911 legs, 2026-12-09): steepest
-        # leg 0.018 mm/mm, tilt 1.0-1.3 mm per 100 mm.  Never above
-        # horizontal_move_z (the stock assumption).  0 (default) is off.
+        # leg 0.018 mm/mm, tilt 1.0-1.3 mm per 100 mm.  Not capped at
+        # horizontal_move_z: a long leg rises as far as the bound asks
+        # (Harry, 2026-12-09: a cap would bring back the very case the
+        # bound exists to cover).  0 (default) is off.
         self.approach_slope = 0.
         self.probe_offsets = (0., 0., 0.)
         self.manual_results = []
@@ -643,7 +645,6 @@ class ProbePointsHelper:
             dy = nextpos[1] - curpos[1]
             dist = math.sqrt(dx * dx + dy * dy)
             top = curpos[2] + self.approach_slope * dist
-            top = min(top, max(self.horizontal_move_z, curpos[2]))
             self._move([nextpos[0], nextpos[1], top], self.speed)
             return
         if self.z_lead > 0.:

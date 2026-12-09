@@ -2,7 +2,7 @@
 stock; (2) on, the taps are the same points, every leg between taps is one
 straight move that keeps >= sample_retract_dist above any plate whose slope is
 within the bound, and each descent starts no higher than the bound allows;
-(3) never above horizontal_move_z; (4) no-go legs are left to the callback;
+(3) not capped at horizontal_move_z: a long leg rises as the bound asks; (4) no-go legs are left to the callback;
 (5) APPROACH_SLOPE without LIFTLAST is refused; (6) a plate steeper than the
 bound is the one case the guarantee does not cover, and the test shows it."""
 import os
@@ -242,13 +242,11 @@ for (x0, y0, z0), (x1, y1, z1) in legs(t):
     if (x1, y1) == (x0, y0) or z1 >= 5.9:
         continue
     # the trace is rounded to 4 decimals
-    if z1 > min(z0 + SLOPE * d, max(2., z0)) + 1e-4 or z1 < z0 - 1e-4:
+    if abs(z1 - (z0 + SLOPE * d)) > 1e-4:
         ok_top = False
-check('on: each leg ends at last+0.4+slope*d, capped at hz, never lower',
-      ok_top)
-check('on: never above horizontal_move_z except the notch traverse',
-      all(e[1][2] <= 2. + 1e-9 or e[1][2] >= 5.9 for e in t
-          if e[0] == 'move'))
+check('on: each leg ends at last+0.4+slope*d exactly', ok_top)
+check('on: not capped: some leg ends above horizontal_move_z',
+      any(e[0] == 'move' and 2. + 1e-6 < e[1][2] < 5.9 for e in t))
 check('on: notch legs still lifted to 6 by the callback',
       any(e[0] == 'move' and e[1][2] >= 5.9 for e in t))
 stock_desc = new_desc = 0.
@@ -265,7 +263,7 @@ for tr, acc in ((run(stock, False), 's'), (t, 'n')):
     else:
         new_desc = tot
 check('on: total first-tap descent shorter (%.1f -> %.1f mm)'
-      % (stock_desc, new_desc), new_desc < 0.7 * stock_desc)
+      % (stock_desc, new_desc), new_desc < stock_desc)
 try:
     run(new, False, APPROACH_SLOPE=SLOPE)
     check('APPROACH_SLOPE without LIFTLAST refused', False)
