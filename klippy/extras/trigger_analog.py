@@ -5,6 +5,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import mcu
+from . import sos_design
 
 
 ######################################################################
@@ -27,42 +28,33 @@ def to_fixed_32(value, frac_bits=0):
 
 
 # Digital filter designer and container
+#
+# MUON: designed by sos_design (pure Python) rather than scipy.signal,
+# which this fork no longer installs on the printer. The sections and the
+# fixed-point coefficients the MCU receives are the same as SciPy's; see
+# sos_design.py and test/sos_design/test_sos_design.py.
 class DigitalFilter:
     def __init__(self, sps, cfg_error, highpass=None, highpass_order=1,
             lowpass=None, lowpass_order=1, notches=None, notch_quality=2.0):
         self.filter_sections = []
         self.initial_state = []
         self.sample_frequency = sps
-        # an empty filter can be created without SciPi/numpy
         if not (highpass or lowpass or notches):
             return
         try:
-            import scipy.signal as signal
-            import numpy
-        except:
-            raise cfg_error("DigitalFilter require the SciPy module")
-        if highpass:
-            self.filter_sections.extend(
-                self._butter(highpass, "highpass", highpass_order))
-        if lowpass:
-            self.filter_sections.extend(
-                self._butter(lowpass, "lowpass", lowpass_order))
-        if notches is None:
-            notches = []
-        for notch_freq in notches:
-            self.filter_sections.append(self._notch(notch_freq, notch_quality))
+            if highpass:
+                self.filter_sections.extend(sos_design.butter(
+                    highpass_order, highpass, "highpass", sps))
+            if lowpass:
+                self.filter_sections.extend(sos_design.butter(
+                    lowpass_order, lowpass, "lowpass", sps))
+            for notch_freq in (notches or []):
+                self.filter_sections.append(
+                    sos_design.notch(notch_freq, notch_quality, sps))
+        except ValueError as e:
+            raise cfg_error("Invalid filter: %s" % (e,))
         if len(self.filter_sections) > 0:
-            self.initial_state = signal.sosfilt_zi(self.filter_sections)
-
-    def _butter(self, frequency, btype, order):
-        import scipy.signal as signal
-        return signal.butter(order, Wn=frequency, btype=btype,
-            fs=self.sample_frequency, output='sos')
-
-    def _notch(self, freq, quality):
-        import scipy.signal as signal
-        b, a = signal.iirnotch(freq, Q=quality, fs=self.sample_frequency)
-        return signal.tf2sos(b, a)[0]
+            self.initial_state = sos_design.sosfilt_zi(self.filter_sections)
 
     def get_filter_sections(self):
         return self.filter_sections
@@ -71,10 +63,7 @@ class DigitalFilter:
         return self.initial_state
 
     def filtfilt(self, data):
-        import scipy.signal as signal
-        import numpy
-        data = numpy.array(data)
-        return signal.sosfiltfilt(self.filter_sections, data)
+        return sos_design.sosfiltfilt(self.filter_sections, data)
 
 # Produce sample to sample difference (derivative) of a DigitalFilter
 class DerivativeFilter:
