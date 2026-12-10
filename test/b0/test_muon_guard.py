@@ -715,20 +715,23 @@ def test_forms_of_the_same_command():
 
 
 def test_homing_gate_callback():
+    # KAN-9647: HOMING_GATE takes axis letters and numbers, never a command.
     rig = Rig()
+    for line in ('HOMING_GATE',
+                 'HOMING_GATE AXES=XY PARK=1 STOW=0',
+                 'HOMING_GATE AXES=O',
+                 'homing_gate axes=xyz'):
+        check(rig.client(line) is None,
+              "HOMING_GATE with axis letters passes: %s" % line)
     for line in ('HOMING_GATE CALLBACK=G28',
                  'HOMING_GATE CALLBACK="G28 X Y"',
-                 'HOMING_GATE CALLBACK="G28 O"',
-                 'homing_gate callback=G28'):
-        check(rig.client(line) is None,
-              "HOMING_GATE with a G28 callback passes: %s" % line)
-    for line in ('HOMING_GATE CALLBACK=G28.1',
                  'HOMING_GATE CALLBACK=SET_KINEMATIC_POSITION',
-                 'HOMING_GATE CALLBACK="FORCE_MOVE STEPPER=stepper_z"',
                  'HOMING_GATE CALLBACK=_HOME_Z',
-                 'HOMING_GATE CALLBACK='):
+                 'HOMING_GATE AXES=X_HOME_Z',
+                 'HOMING_GATE AXES=XQ',
+                 'HOMING_GATE PARK=2'):
         check(rig.client(line) is not None,
-              "HOMING_GATE with another callback is refused: %s" % line)
+              "HOMING_GATE with a command or a bad axis is refused: %s" % line)
 
 
 def line_for(entry, end=1):
@@ -747,7 +750,7 @@ def line_for(entry, end=1):
             val = {'@extruder_max_temp': '265',
                    '@bed_max_temp': '130'}.get(val, val)
         elif v.startswith('~'):
-            val = ('PLA' if 'MATERIAL' in k else 'bicubic'
+            val = ('XY' if k == 'AXES' else 'PLA' if 'MATERIAL' in k else 'bicubic'
                    if k == 'ALGORITHM' else '+' if k == 'Z' else 'PAUSE'
                    if k == 'MACRO' else '5'
                    if k == 'LAYER' else 'normal'
