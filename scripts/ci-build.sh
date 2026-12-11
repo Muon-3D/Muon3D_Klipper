@@ -318,6 +318,7 @@ finish_test cold_retract "Test cold_retract and that FORCE_MOVE is off"
 # clock (needs the runner's host cc).
 start_test unlock_retract "Test the toolhead firmware unlock retract"
 $PYTHON test/unlock_retract/test_unlock_retract.py
+$PYTHON test/unlock_retract/test_tmc_reinit.py
 $PYTHON test/unlock_retract/test_fw_sim.py
 finish_test unlock_retract "Test the toolhead firmware unlock retract"
 

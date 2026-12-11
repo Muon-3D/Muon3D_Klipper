@@ -15,8 +15,10 @@
 # gives the press macro UNLOCK_RETRACT, which waits for the firmware's
 # outcome and falls back to COLD_RETRACT when the firmware did not move.
 #
-# Arming: armed once the toolhead MCU has been connected arm_delay seconds,
-# and never while a print is running (a paused print may still unlock, as
+# Arming: armed as soon as the toolhead MCU is configured and its extruder
+# driver checks out (a hot-plugged TMC sits in reset until reprogrammed,
+# and the firmware enables the motor without tmc.py's reset check), and
+# never while a print is running (a paused print may still unlock, as
 # with COLD_RETRACT).  The firmware disarms itself on a press; this module
 # re-arms it after the move.  The firmware only starts on a press that
 # began after the arm, and only when the extruder has no steps running or
@@ -34,6 +36,8 @@ STATUS_NAMES = {STATUS_NONE: 'none', STATUS_RUNNING: 'running',
 MAX_SEGMENTS = 255     # segment_count is a byte
 MAX_COUNT = 0xffff     # one segment's step count is a uint16
 ARM_CHECK_TIME = 0.1
+DRIVER_RETRY_TIME = 0.5    # after a failed driver check
+DRIVER_RECHECK_TIME = 5.   # while armed
 QUERY_TIME = 0.02
 PRESS_WAIT = 0.25      # the firmware sees a press well before klippy does
 END_MARGIN = 0.5
@@ -177,7 +181,8 @@ class UnlockRetract:
                                            above=0., maxval=.01)
         self.start_delay = config.getfloat('start_delay', .001,
                                            minval=.0005, maxval=.1)
-        self.arm_delay = config.getfloat('arm_delay', 1.5, minval=0.)
+        self.arm_delay = config.getfloat('arm_delay', 0., minval=0.)
+        self.driver_name = config.get('driver', None)
         self.max_error = config.getfloat('max_error', .000025,
                                          above=0., maxval=.001)
         # Bounded like COLD_RETRACT, which is the fallback for this move
@@ -197,7 +202,10 @@ class UnlockRetract:
         self.button = ppins.lookup_pin(pin_desc, can_invert=True,
                                        can_pullup=True)
         self.mcu = self.button['chip']
-        self.stepper = self.mcu_enable = None
+        self.stepper = self.mcu_enable = self.tmc = None
+        self.driver_checked_at = None
+        self.driver_error = None
+        self.driver_fault = None
         # Runtime state
         self.oid = None
         self.arm_cmd = self.query_cmd = None
@@ -238,6 +246,7 @@ class UnlockRetract:
             raise self.printer.config_error(
                 "[%s] the stepper's enable pin must be on the stepper's MCU"
                 % (self.name,))
+        self.tmc = self._lookup_driver()
         self.mcu.register_config_callback(self._build_config)
         if getattr(self.mcu, "is_non_critical", False):
             self.printer.register_event_handler(
@@ -323,6 +332,7 @@ class UnlockRetract:
     def _handle_reconnect(self):
         # The MCU was reset: the firmware starts disarmed with seq 0
         self.fw_armed = False
+        self.driver_checked_at = None
         self.consumed_seq = 0
         self.last = None
         self.outcomes = {}
@@ -356,10 +366,63 @@ class UnlockRetract:
         return not self._is_printing(eventtime)
     def _arm_check(self, eventtime):
         want = self._want_armed(eventtime)
+        if want and self._can_send():
+            # Before every arm, and now and then while armed
+            due = (not self.fw_armed or self.driver_checked_at is None
+                   or eventtime >= self.driver_checked_at
+                   + DRIVER_RECHECK_TIME)
+            if due and not self._driver_ready(eventtime):
+                if self.fw_armed:
+                    self.arm_cmd.send([self.oid, 0])
+                    self.fw_armed = False
+                return eventtime + DRIVER_RETRY_TIME
         if want != self.fw_armed and self._can_send():
             self.arm_cmd.send([self.oid, int(want)])
             self.fw_armed = want
         return eventtime + ARM_CHECK_TIME
+
+    # The extruder's TMC driver
+    def _lookup_driver(self):
+        if self.driver_name is not None:
+            tmc = self.printer.lookup_object(self.driver_name, None)
+            if tmc is None or not hasattr(tmc, 'ensure_initialized'):
+                raise self.printer.config_error(
+                    "[%s] driver '%s' is not a TMC driver that supports"
+                    " ensure_initialized" % (self.name, self.driver_name))
+            return tmc
+        for name, obj in self.printer.lookup_objects():
+            parts = name.split()
+            if (len(parts) == 2 and parts[0].startswith('tmc')
+                    and parts[1] == self.stepper_name
+                    and hasattr(obj, 'ensure_initialized')):
+                return obj
+        logging.warning("%s: no TMC driver found for %s; arming without a"
+                        " driver check", self.name, self.stepper_name)
+        return None
+    def _driver_ready(self, eventtime):
+        if self.tmc is None:
+            return True
+        try:
+            lost = self.tmc.ensure_initialized()
+        except self.printer.command_error as e:
+            if str(e) != self.driver_error:
+                logging.warning("%s: extruder driver not ready, staying"
+                                " disarmed: %s", self.name, e)
+            self.driver_error = str(e)
+            self.driver_checked_at = None
+            return False
+        self.driver_error = None
+        self.driver_checked_at = eventtime
+        if lost is not None:
+            self.driver_fault = lost
+            last = self.last
+            if last is not None and last['status'] == STATUS_DONE:
+                # Steps counted, motor still: never silent
+                logging.error("%s: press %d counted %d steps, but the"
+                              " extruder driver had lost its configuration"
+                              " (%s); the motor may not have moved",
+                              self.name, last['seq'], last['steps'], lost)
+        return True
 
     # Firmware state, from unlock_retract_event and unlock_retract_query
     def _handle_event(self, params):
@@ -442,16 +505,23 @@ class UnlockRetract:
     cmd_UNLOCK_RETRACT_help = ("The unlock press's retract: the toolhead's"
                                " own if it ran, else COLD_RETRACT")
     def cmd_UNLOCK_RETRACT(self, gcmd):
+        # FALLBACK=0: only account for a toolhead retract (the press macro
+        # while its own arm is still off), never a host one
+        fallback = gcmd.get_int('FALLBACK', 1, minval=0, maxval=1)
         if self.oid is None:
-            return self._fallback(gcmd, self.distance,
-                                  "toolhead firmware retract not configured")
+            if fallback:
+                self._fallback(gcmd, self.distance,
+                               "toolhead firmware retract not configured")
+            return
         if getattr(self.mcu, "non_critical_disconnected", False):
             gcmd.respond_info("Unlock retract: toolhead disconnected")
             return
         state = self._wait_press()
         if state is None:
-            return self._fallback(gcmd, self.distance,
-                                  "the toolhead did not retract")
+            if fallback:
+                self._fallback(gcmd, self.distance,
+                               "the toolhead did not retract")
+            return
         # Press macros run in press order, but may run late: this press
         # is the oldest one not yet consumed, not always the latest
         first = self.consumed_seq
@@ -460,7 +530,11 @@ class UnlockRetract:
         if pending > 1:
             seqs = [(first + k) & 0xff for k in range(1, pending + 1)]
             if any(self._moved(self.outcomes.get(q)) for q in seqs):
-                # Never a host retract on top of one the toolhead made
+                # Never a host retract on top of one the toolhead made;
+                # but the latest may still be moving: let it finish
+                # before the macro disables the stepper
+                if state['status'] == STATUS_RUNNING:
+                    self._wait_end(state)
                 gcmd.respond_info("Unlock retract: the toolhead already"
                                   " retracted for a later press")
                 return
@@ -477,13 +551,23 @@ class UnlockRetract:
         if status == STATUS_DONE:
             gcmd.respond_info("Unlock retract: done by the toolhead"
                               " (%.2f mm)" % (done,))
+            # The driver was checked at the arm; check it again so a
+            # reset since then (steps counted, motor still) is never silent
+            self.driver_fault = None
+            self._driver_ready(self.reactor.monotonic())
+            if self.driver_fault is not None:
+                gcmd.respond_info(
+                    "Unlock retract: WARNING the extruder driver had lost"
+                    " its configuration (%s): the motor may not have moved"
+                    % (self.driver_fault,))
         elif status == STATUS_ABORTED:
             rest = self.distance - done
-            if rest > .05:
+            if rest > .05 and fallback:
                 self._fallback(gcmd, rest, "toolhead retract cut short at"
                                " %.2f mm" % (done,))
         elif status == STATUS_BUSY:
-            self._fallback(gcmd, self.distance, "extruder was busy")
+            if fallback:
+                self._fallback(gcmd, self.distance, "extruder was busy")
         else:
             # Still running past its time: never retract on top of it
             raise gcmd.error("Unlock retract: toolhead retract did not"
@@ -503,6 +587,8 @@ class UnlockRetract:
             'armed': self.fw_armed,
             'last_status': STATUS_NAMES.get(last.get('status'), 'none'),
             'last_steps': last.get('steps', 0),
+            'driver_error': self.driver_error,
+            'driver_fault': self.driver_fault,
         }
 
 

@@ -171,17 +171,37 @@ class FakeGCode:
         self.scripts.append(script)
 
 
+class FakeTMC:
+    """[tmc2241 extruder]'s ensure_initialized: each call takes the next
+    result (None: fine, a string: it re-initialized, an exception: not
+    ready); the last result repeats"""
+    def __init__(self):
+        self.results = [None]
+        self.calls = 0
+    def ensure_initialized(self):
+        self.calls += 1
+        r = self.results[0] if len(self.results) == 1 \
+            else self.results.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
 class FakeGCmd:
     error = CommandError
 
-    def __init__(self):
+    def __init__(self, params=None):
         self.info = []
+        self.params = params or {}
+    def get_int(self, name, default=None, minval=None, maxval=None):
+        return int(self.params.get(name, default))
     def respond_info(self, msg):
         self.info.append(msg)
 
 
 class FakePrinter:
     config_error = ConfigError
+    command_error = CommandError
 
     def __init__(self, mcu):
         self.reactor = FakeReactor()
@@ -202,7 +222,11 @@ class FakePrinter:
             'stepper_enable': Obj(lookup_enable=lambda n: Obj(
                 enable=Obj(mcu_enable=FakeDigitalOut(mcu)))),
             'print_stats': Obj(get_status=lambda e: {'state': self.state}),
+            'tmc2241 extruder': FakeTMC(),
         }
+        self.tmc = self.objects['tmc2241 extruder']
+    def lookup_objects(self):
+        return list(self.objects.items())
     def get_reactor(self):
         return self.reactor
     def lookup_object(self, name, default=None):
@@ -368,12 +392,11 @@ def test_distance_is_bounded_by_cold_retract():
         raise AssertionError("accepted %s %s" % (values, sections))
 
 
-def test_arms_after_the_delay_and_never_while_printing():
+def test_arms_at_once_and_never_while_printing():
     printer, mcu, obj = make()
-    tick(printer, obj, 1.0)
-    check(mcu.arm_cmd.sent == [], "armed before arm_delay")
-    tick(printer, obj, 0.6)
+    tick(printer, obj)
     check(mcu.arm_cmd.sent == [[5, 1]], mcu.arm_cmd.sent)
+    check(printer.tmc.calls == 1, "armed without checking the driver")
     tick(printer, obj, 0.1)
     check(len(mcu.arm_cmd.sent) == 1, "re-sent an unchanged arm")
     printer.state = 'printing'
@@ -420,18 +443,74 @@ def test_hot_plug():
     mcu.build()
     printer.send_event('reconnected')
     check(obj.consumed_seq == 0, obj.consumed_seq)
-    tick(printer, obj, 1.0)
-    check(len(mcu.arm_cmd.sent) == n, "armed too soon after reconnect")
-    tick(printer, obj, 0.6)
+    calls = printer.tmc.calls
+    tick(printer, obj)
     check(mcu.arm_cmd.sent[-1] == [5, 1], mcu.arm_cmd.sent)
+    check(printer.tmc.calls == calls + 1, "no driver check on reconnect")
+
+
+######################################################################
+# The extruder driver (bench, cutter 11 Dec: steps counted, motor still)
+######################################################################
+
+def test_stays_disarmed_until_the_driver_is_ready():
+    printer, mcu, obj = make()
+    printer.tmc.results = [CommandError("TMC 'extruder' still reports"
+                                        " GSTAT vm_uvlo=1"), None]
+    tick(printer, obj)
+    check(mcu.arm_cmd.sent == [], "armed with the driver in reset")
+    check('vm_uvlo' in obj.get_status(0)['driver_error'],
+          obj.get_status(0))
+    tick(printer, obj, ur.DRIVER_RETRY_TIME)
+    check(mcu.arm_cmd.sent == [[5, 1]], mcu.arm_cmd.sent)
+    check(obj.get_status(0)['driver_error'] is None, obj.get_status(0))
+
+
+def test_reinitialized_driver_then_arms():
+    printer, mcu, obj = make()
+    printer.tmc.results = ["GSTAT reset=1 uv_cp=1", None]
+    tick(printer, obj)
+    check(mcu.arm_cmd.sent == [[5, 1]], mcu.arm_cmd.sent)
+    check(obj.get_status(0)['driver_fault'] == "GSTAT reset=1 uv_cp=1",
+          obj.get_status(0))
+
+
+def test_every_rearm_checks_the_driver():
+    printer, mcu, obj = make()
+    tick(printer, obj)
+    events = mcu.responses['unlock_retract_event']
+    events({'seq': 1, 'status': ur.STATUS_RUNNING, 'steps': 0, 'clock': 1})
+    events({'seq': 1, 'status': ur.STATUS_DONE, 'steps': 25813,
+            'clock': 1})
+    calls = printer.tmc.calls
+    tick(printer, obj, 0.1)
+    check(mcu.arm_cmd.sent == [[5, 1], [5, 1]], mcu.arm_cmd.sent)
+    check(printer.tmc.calls == calls + 1, "re-armed without a check")
+
+
+def test_driver_lost_while_armed_disarms():
+    printer, mcu, obj = make()
+    tick(printer, obj)
+    printer.tmc.results = [CommandError("TMC 'extruder' unable to read")]
+    tick(printer, obj, ur.DRIVER_RECHECK_TIME)
+    check(mcu.arm_cmd.sent == [[5, 1], [5, 0]], mcu.arm_cmd.sent)
+
+
+def test_done_on_a_reset_driver_is_never_silent():
+    printer, mcu, obj = armed()
+    press_fw(mcu, ur.STATUS_DONE, obj.steps)
+    printer.tmc.results = ["GSTAT reset=1"]
+    gcmd = run_press(printer, obj)
+    check(any('WARNING' in m and 'reset=1' in m for m in gcmd.info),
+          gcmd.info)
 
 
 ######################################################################
 # UNLOCK_RETRACT
 ######################################################################
 
-def run_press(printer, obj):
-    gcmd = FakeGCmd()
+def run_press(printer, obj, params=None):
+    gcmd = FakeGCmd(params)
     printer.gcode.commands['UNLOCK_RETRACT'](gcmd)
     return gcmd
 
@@ -576,6 +655,16 @@ def test_late_macro_with_unknown_older_press_does_nothing():
     check(printer.gcode.scripts == [], printer.gcode.scripts)
 
 
+def test_fallback_0_accounts_for_the_press_only():
+    printer, mcu, obj = armed()
+    run_press(printer, obj, {'FALLBACK': 0})
+    check(printer.gcode.scripts == [], "host retract with FALLBACK=0")
+    press_fw(mcu, ur.STATUS_DONE, obj.steps)
+    run_press(printer, obj, {'FALLBACK': 0})
+    check(obj.consumed_seq == 1, obj.consumed_seq)
+    check(printer.gcode.scripts == [], printer.gcode.scripts)
+
+
 def test_press_while_printing_is_consumed():
     printer, mcu, obj = armed()
     printer.state = 'printing'
@@ -630,7 +719,11 @@ def test_press_macro_never_retracts_twice():
     check(block, "UNLOCK_RETRACT and COLD_RETRACT are not exclusive")
     check(body.count('UNLOCK_RETRACT\n') == 1, "UNLOCK_RETRACT once")
     check(body.count('COLD_RETRACT') == 1, "COLD_RETRACT once")
-    check(body.index('M104 S0') < body.index('UNLOCK_RETRACT')
+    # Before the macro's own arm: the toolhead's retract only
+    check(body.count('UNLOCK_RETRACT FALLBACK=0') == 1, "FALLBACK=0")
+    check(body.index('UNLOCK_RETRACT FALLBACK=0')
+          < body.index('elif printer.print_stats.state'), "not-armed branch")
+    check(body.index('M104 S0') < body.index('UNLOCK_RETRACT\n')
           < body.index('SET_STEPPER_ENABLE'),
           "heater off first, stepper disabled after the retract")
 
