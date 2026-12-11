@@ -282,6 +282,11 @@ $PYTHON test/home_stow/test_home_all_stow.py
 $PYTHON test/home_stow/test_stow_rise.py
 finish_test home_stow "Test Home All stows the bed"
 
+# MUON: G28 params cannot be smuggled into the homing-blocked CONTINUE (KAN-9647).
+start_test homing_gate "Test G28 callback injection"
+$PYTHON test/homing_gate/test_g28_callback_injection.py
+finish_test homing_gate "Test G28 callback injection"
+
 # MUON: the bed rests at the top after user operations, never in a print (KAN-4298).
 start_test stow_ops "Test the bed rests at the top after user operations"
 $PYTHON test/stow_ops/test_stow_after_operations.py
