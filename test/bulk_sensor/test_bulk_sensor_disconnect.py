@@ -83,6 +83,33 @@ class TestMcuLost(unittest.TestCase):
         h.mcu_lost()
         self.assertFalse(h.is_started)
 
+    def test_disconnect_during_a_batch_does_not_unregister_twice(self):
+        # Cutter, 2026-12-11: the umbilical came out while a batch was
+        # waiting on sensor_bulk_status. The disconnect event ran mcu_lost()
+        # meanwhile, then the batch failed and _stop() unregistered the
+        # timer again: the real reactor raises on None, and Klipper shut
+        # down with "Unhandled exception during run".
+        unregistered = []
+        printer = Printer(True)
+        def unregister_timer(timer):
+            if timer is None:
+                raise AttributeError("'NoneType' object has no attribute"
+                                     " 'waketime'")
+            unregistered.append(timer)
+        printer.unregister_timer = unregister_timer
+        def batch(eventtime):
+            h.mcu_lost()
+            raise CommandError("Unable to obtain 'sensor_bulk_status'"
+                               " response")
+        h = bulk_sensor.BatchBulkHelper(printer, batch)
+        h.is_started = True
+        h.batch_timer = 'timer'
+        with self.assertLogs(level='INFO'):
+            self.assertEqual(h._proc_batch(1.), Reactor.NEVER)
+        self.assertEqual(unregistered, ['timer'])
+        self.assertIsNone(h.batch_timer)
+        self.assertFalse(h.is_started)
+
 
 if __name__ == '__main__':
     unittest.main()

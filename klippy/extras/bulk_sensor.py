@@ -54,8 +54,11 @@ class BatchBulkHelper:
         self.batch_timer = reactor.register_timer(self._proc_batch, waketime)
     def _stop(self):
         del self.client_cbs[:]
-        self.printer.get_reactor().unregister_timer(self.batch_timer)
-        self.batch_timer = None
+        # MUON: mcu_lost() may already have dropped the timer while this
+        # batch was waiting on the MCU that just went away.
+        if self.batch_timer is not None:
+            self.printer.get_reactor().unregister_timer(self.batch_timer)
+            self.batch_timer = None
         if not self.is_started:
             return
         try:
