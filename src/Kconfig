@@ -116,6 +116,14 @@ config WANT_BUTTONS
     bool
     depends on HAVE_GPIO
     default y
+# MUON (KAN-9622): the toolhead's own umbilical unlock retract. Host
+# configured at runtime, so the main MCU and the toolhead keep one image.
+# Only the RP2040/RP2350 builds the M1 uses; the smaller parts other
+# configs target have no flash to spare.
+config WANT_UNLOCK_RETRACT
+    bool
+    depends on HAVE_GPIO && MACH_RPXXXX
+    default y
 config WANT_TMCUART
     bool
     depends on HAVE_GPIO

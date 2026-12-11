@@ -1,0 +1,7 @@
+# KAN-9622: [unlock_retract] loads against the rp2040 firmware dictionary
+# and UNLOCK_RETRACT falls back to COLD_RETRACT when no press is reported
+DICTIONARY rp2040.dict
+CONFIG unlock_retract.cfg
+
+UNLOCK_RETRACT
+G4 P100
