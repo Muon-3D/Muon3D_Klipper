@@ -59,16 +59,19 @@ class FakeForceMove:
     def __init__(self):
         self.steppers = {'extruder': 'extruder-stepper'}
         self.moves = []
+        self.drips = []
         self.enabled = []
     def lookup_stepper(self, name):
         if name not in self.steppers:
             raise ConfigError("Unknown stepper %s" % (name,))
         return self.steppers[name]
-    def _force_enable(self, stepper):
+    def _force_enable(self, stepper, drip=False):
         self.enabled.append(stepper)
+        self.drips.append(('enable', drip))
         return True
-    def manual_move(self, stepper, dist, speed, accel=0.):
+    def manual_move(self, stepper, dist, speed, accel=0., drip=False):
         self.moves.append((stepper, dist, speed, accel))
+        self.drips.append(drip)
 
 
 class FakeGCode:

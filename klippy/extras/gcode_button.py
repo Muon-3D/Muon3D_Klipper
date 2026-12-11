@@ -36,6 +36,10 @@ class GCodeButton:
 
     def button_callback(self, eventtime, state):
         self.last_state = state
+        # MUON (KAN-9622): when the press reached the host, for measuring
+        # press-to-motion against COLD_RETRACT's log line.
+        logging.info("gcode_button %s %s at %.3f", self.name,
+                     "pressed" if state else "released", eventtime)
         template = self.press_template
         if not state:
             template = self.release_template

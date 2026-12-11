@@ -69,14 +69,22 @@ class ForceMove:
         if name not in self.steppers:
             raise self.printer.config_error("Unknown stepper %s" % (name,))
         return self.steppers[name]
-    def _force_enable(self, stepper):
+    def _force_enable(self, stepper, drip=False):
         stepper_name = stepper.get_name()
         stepper_enable = self.printer.lookup_object('stepper_enable')
-        did_enable = stepper_enable.set_motors_enable([stepper_name], True)
+        if drip:
+            # MUON (KAN-9622): the enable takes the drip lead too, or a
+            # disabled motor puts the move back at the 250 ms lead.
+            did_enable = stepper_enable.set_motors_enable([stepper_name],
+                                                          True, drip=True)
+        else:
+            did_enable = stepper_enable.set_motors_enable([stepper_name],
+                                                          True)
         if did_enable:
             # Ensure enable/tmc init lands before first queued steps.
             toolhead = self.printer.lookup_object('toolhead')
-            toolhead.dwell(FORCE_ENABLE_SETTLE_TIME)
+            dwell = getattr(toolhead, 'drip_dwell', None) if drip else None
+            (dwell or toolhead.dwell)(FORCE_ENABLE_SETTLE_TIME)
         return did_enable
     def _restore_enable(self, stepper, did_enable):
         if not did_enable:
@@ -84,7 +92,7 @@ class ForceMove:
         stepper_name = stepper.get_name()
         stepper_enable = self.printer.lookup_object('stepper_enable')
         stepper_enable.set_motors_enable([stepper_name], False)
-    def manual_move(self, stepper, dist, speed, accel=0.):
+    def manual_move(self, stepper, dist, speed, accel=0., drip=False):
         # MUON: this move bypasses the toolhead trapq and leaves the
         # toolhead position stale; contact_guard stops trusting Z on it
         self.printer.send_event("force_move:manual_move", stepper)
@@ -94,16 +102,24 @@ class ForceMove:
         prev_trapq = stepper.set_trapq(self.trapq)
         stepper.set_position((0., 0., 0.))
         axis_r, accel_t, cruise_t, cruise_v = calc_move_time(dist, speed, accel)
-        print_time = toolhead.get_last_move_time()
+        # MUON: drip=True starts a move from idle with the drip lead
+        # (toolhead.DRIP_BUFFER_TIME_START, 100 ms) instead of the 250 ms a
+        # buffered print needs: the unlock press's retract (KAN-9622).
+        start = getattr(toolhead, 'get_drip_start_time', None)
+        if not drip or start is None:
+            start = toolhead.get_last_move_time
+        print_time = start_time = start()
         self.trapq_append(self.trapq, print_time, accel_t, cruise_t, accel_t,
                           0., 0., 0., axis_r, 0., 0., 0., cruise_v, accel)
         print_time = print_time + accel_t + cruise_t + accel_t
         self.motion_queuing.note_mcu_movequeue_activity(print_time)
-        toolhead.dwell(accel_t + cruise_t + accel_t)
+        dwell = getattr(toolhead, 'drip_dwell', None) if drip else None
+        (dwell or toolhead.dwell)(accel_t + cruise_t + accel_t)
         toolhead.flush_step_generation()
         stepper.set_trapq(prev_trapq)
         stepper.set_stepper_kinematics(prev_sk)
         self.motion_queuing.wipe_trapq(self.trapq)
+        return start_time
     cmd_STEPPER_BUZZ_help = "Oscillate a given stepper to help id it"
     def cmd_STEPPER_BUZZ(self, gcmd):
         stepper = self.lookup_stepper(gcmd.get('STEPPER'))

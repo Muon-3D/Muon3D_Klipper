@@ -183,7 +183,7 @@ class PrinterStepperEnable:
                                    desc=self.cmd_SET_STEPPER_ENABLE_help)
         enable = setup_enable_pin(self.printer, config.get('enable_pin', None))
         self.enable_lines[name] = EnableTracking(mcu_stepper, enable)
-    def set_motors_enable(self, stepper_names, enable):
+    def set_motors_enable(self, stepper_names, enable, drip=False):
         toolhead = self.printer.lookup_object('toolhead')
         # Flush steps to ensure all auto enable callbacks invoked
         toolhead.flush_step_generation()
@@ -197,7 +197,12 @@ class PrinterStepperEnable:
                 # Dwell for sufficient delay from any previous auto enable
                 if not enable:
                     toolhead.dwell(DISABLE_STALL_TIME)
-                print_time = toolhead.get_last_move_time()
+                # MUON: drip=True takes the drip lead (100 ms from idle),
+                # for the unlock retract that follows (KAN-9622).
+                start = getattr(toolhead, 'get_drip_start_time', None)
+                if not (drip and enable) or start is None:
+                    start = toolhead.get_last_move_time
+                print_time = start()
             if enable:
                 el.motor_enable(print_time)
             else:

@@ -21,6 +21,7 @@ class MCU_buttons:
         self.pin_list = []
         self.callbacks = []
         self.invert = self.last_button = 0
+        self.reset_callbacks = []
         self.ack_cmd = None
         self.ack_count = 0
         if getattr(self.mcu, "is_non_critical", False):
@@ -34,7 +35,15 @@ class MCU_buttons:
         # MCU-side counters reset on reconnect - keep host-side counters aligned.
         self.ack_count = 0
         self.last_button = 0
-    def setup_buttons(self, pins, callback):
+        # MUON: a button held while its MCU goes away (the unlock button,
+        # held to pull the umbilical) is never seen released. Without this
+        # its debounced state stays "pressed" and the first press after the
+        # reconnect is swallowed as no change (KAN-9622).
+        for cb in self.reset_callbacks:
+            cb()
+    def setup_buttons(self, pins, callback, reset_callback=None):
+        if reset_callback is not None:
+            self.reset_callbacks.append(reset_callback)
         mask = 0
         shift = len(self.pin_list)
         for pin_params in pins:
@@ -265,6 +274,11 @@ class DebounceButton:
         self.logical_state = None
         self.physical_state = None
         self.latest_eventtime = None
+    def forget(self):
+        # MUON: the MCU went away or came back, so neither state is known.
+        # The next report is then always a transition. A debounce callback
+        # still pending sees None == None and does nothing.
+        self.logical_state = self.physical_state = None
     def button_handler(self, eventtime, state):
         self.physical_state = state
         self.latest_eventtime = eventtime
@@ -302,7 +316,8 @@ class PrinterButtons:
         adc_buttons.setup_button(min_val, max_val, callback)
     def register_debounce_button(self, pin, callback, config):
         debounce = DebounceButton(config, callback)
-        return self.register_buttons([pin], debounce.button_handler)
+        return self.register_buttons([pin], debounce.button_handler,
+                                     reset_callback=debounce.forget)
     def register_debounce_adc_button(self, pin, min_val, max_val, pullup
                                      , callback, config):
         debounce = DebounceButton(config, callback)
@@ -313,7 +328,7 @@ class PrinterButtons:
             if state:
                 callback(eventtime)
         self.register_adc_button(pin, min_val, max_val, pullup, helper)
-    def register_buttons(self, pins, callback):
+    def register_buttons(self, pins, callback, reset_callback=None):
         # Parse pins
         ppins = self.printer.lookup_object('pins')
         mcu = mcu_name = None
@@ -331,7 +346,7 @@ class PrinterButtons:
             or len(mcu_buttons.pin_list) + len(pin_params_list) > 8):
             self.mcu_buttons[mcu_name] = mcu_buttons = MCU_buttons(
                 self.printer, mcu)
-        mcu_buttons.setup_buttons(pin_params_list, callback)
+        mcu_buttons.setup_buttons(pin_params_list, callback, reset_callback)
     def register_rotary_encoder(self, pin1, pin2, cw_callback, ccw_callback,
                                 steps_per_detent):
         if steps_per_detent == 2:

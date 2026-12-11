@@ -48,9 +48,22 @@ class ColdRetract:
                               maxval=self.max_distance)
         logging.info("COLD_RETRACT %s distance=%.3f velocity=%.3f",
                      self.stepper_name, dist, self.velocity)
-        self.force_move._force_enable(self.stepper)
-        self.force_move.manual_move(self.stepper, -dist, self.velocity,
-                                    self.accel)
+        self.force_move._force_enable(self.stepper, drip=True)
+        # MUON (KAN-9622): the drip lead, 100 ms rather than 250 ms from
+        # idle. The press is waiting on this move and a quick hand can pull
+        # the umbilical (and the toolhead's power) before it ends.
+        start = self.force_move.manual_move(self.stepper, -dist,
+                                            self.velocity, self.accel,
+                                            drip=True)
+        if start is not None:
+            # Reactor time the motor starts, to compare with the
+            # gcode_button press time in the log (press-to-motion latency).
+            reactor = self.printer.get_reactor()
+            now = reactor.monotonic()
+            mcu = self.stepper.get_mcu()
+            lead = start - mcu.estimated_print_time(now)
+            logging.info("COLD_RETRACT motion starts at %.3f (in %.3fs)",
+                         now + lead, lead)
 
 
 def load_config(config):

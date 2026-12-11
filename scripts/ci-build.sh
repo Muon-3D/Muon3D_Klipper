@@ -310,6 +310,7 @@ finish_test m1_machine "Test m1_machine gates, heat waits and pause bookkeeping"
 # MUON: the unlock retract without FORCE_MOVE, which is off (KAN-380).
 start_test cold_retract "Test cold_retract and that FORCE_MOVE is off"
 $PYTHON test/cold_retract/test_cold_retract.py
+$PYTHON test/buttons/test_unlock_first_press.py
 finish_test cold_retract "Test cold_retract and that FORCE_MOVE is off"
 
 # MUON: fan_modes command -> rpm -> duty mapping (ADR 0056).
