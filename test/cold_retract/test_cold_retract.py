@@ -65,8 +65,9 @@ class FakeForceMove:
         if name not in self.steppers:
             raise ConfigError("Unknown stepper %s" % (name,))
         return self.steppers[name]
-    def _force_enable(self, stepper):
+    def _force_enable(self, stepper, drip=False):
         self.enabled.append(stepper)
+        self.drips.append(('enable', drip))
         return True
     def manual_move(self, stepper, dist, speed, accel=0., drip=False):
         self.moves.append((stepper, dist, speed, accel))
@@ -133,7 +134,7 @@ def test_retracts_backwards_within_bounds():
           "16 mm backwards at 20 mm/s, 1000 mm/s^2")
     check(p.force_move.enabled == ['extruder-stepper'],
           "the stepper is enabled for the move")
-    check(p.force_move.drips == [True],
+    check(p.force_move.drips == [('enable', True), True],
           "starts with the drip lead, not 250 ms (KAN-9622)")
     cmd(FakeGCmd({}))
     check(p.force_move.moves[-1][1] == -16., "default is max_distance")

@@ -69,14 +69,22 @@ class ForceMove:
         if name not in self.steppers:
             raise self.printer.config_error("Unknown stepper %s" % (name,))
         return self.steppers[name]
-    def _force_enable(self, stepper):
+    def _force_enable(self, stepper, drip=False):
         stepper_name = stepper.get_name()
         stepper_enable = self.printer.lookup_object('stepper_enable')
-        did_enable = stepper_enable.set_motors_enable([stepper_name], True)
+        if drip:
+            # MUON (KAN-9622): the enable takes the drip lead too, or a
+            # disabled motor puts the move back at the 250 ms lead.
+            did_enable = stepper_enable.set_motors_enable([stepper_name],
+                                                          True, drip=True)
+        else:
+            did_enable = stepper_enable.set_motors_enable([stepper_name],
+                                                          True)
         if did_enable:
             # Ensure enable/tmc init lands before first queued steps.
             toolhead = self.printer.lookup_object('toolhead')
-            toolhead.dwell(FORCE_ENABLE_SETTLE_TIME)
+            dwell = getattr(toolhead, 'drip_dwell', None) if drip else None
+            (dwell or toolhead.dwell)(FORCE_ENABLE_SETTLE_TIME)
         return did_enable
     def _restore_enable(self, stepper, did_enable):
         if not did_enable:

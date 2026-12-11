@@ -48,7 +48,7 @@ class ColdRetract:
                               maxval=self.max_distance)
         logging.info("COLD_RETRACT %s distance=%.3f velocity=%.3f",
                      self.stepper_name, dist, self.velocity)
-        self.force_move._force_enable(self.stepper)
+        self.force_move._force_enable(self.stepper, drip=True)
         # MUON (KAN-9622): the drip lead, 100 ms rather than 250 ms from
         # idle. The press is waiting on this move and a quick hand can pull
         # the umbilical (and the toolhead's power) before it ends.

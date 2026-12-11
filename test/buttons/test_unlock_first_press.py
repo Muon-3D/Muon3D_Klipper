@@ -177,6 +177,39 @@ def test_manual_move_drip_lead():
     check(th.calls == ['last', 'dwell'], "the default is unchanged")
 
 
+class FakeEnableLine:
+    def __init__(self):
+        self.enabled = False
+        self.times = []
+    def is_motor_enabled(self):
+        return self.enabled
+    def motor_enable(self, t):
+        self.enabled = True
+        self.times.append(t)
+
+
+def test_enable_takes_the_drip_lead_for_a_disabled_motor():
+    from extras import stepper_enable
+    th = FakeToolhead()
+    se = object.__new__(stepper_enable.PrinterStepperEnable)
+    se.printer = type('P', (), {'lookup_object':
+                                lambda self, name: th})()
+    line = FakeEnableLine()
+    se.enable_lines = {'extruder': line}
+    fm = force_move_rig(th)
+    fm.printer = type('P', (), {
+        'lookup_object': lambda self, name:
+            se if name == 'stepper_enable' else th})()
+    stepper = type('S', (), {'get_name': lambda self: 'extruder'})()
+    check(fm._force_enable(stepper, drip=True), "a disabled motor enables")
+    check(line.times == [10.10] and th.calls == ['drip', 'drip_dwell'],
+          "the enable and its settle take the drip lead (KAN-9622 review)")
+    th.calls[:] = []
+    line.enabled = False
+    fm._force_enable(stepper)
+    check(th.calls == ['last', 'dwell'], "the default is unchanged")
+
+
 if __name__ == '__main__':
     for name, fn in sorted(globals().items()):
         if name.startswith('test_') and callable(fn):
