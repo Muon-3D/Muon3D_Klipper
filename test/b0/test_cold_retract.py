@@ -59,6 +59,7 @@ class FakeForceMove:
     def __init__(self):
         self.steppers = {'extruder': 'extruder-stepper'}
         self.moves = []
+        self.drips = []
         self.enabled = []
     def lookup_stepper(self, name):
         if name not in self.steppers:
@@ -67,8 +68,9 @@ class FakeForceMove:
     def _force_enable(self, stepper):
         self.enabled.append(stepper)
         return True
-    def manual_move(self, stepper, dist, speed, accel=0.):
+    def manual_move(self, stepper, dist, speed, accel=0., drip=False):
         self.moves.append((stepper, dist, speed, accel))
+        self.drips.append(drip)
 
 
 class FakeGCode:

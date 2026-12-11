@@ -59,6 +59,7 @@ class FakeForceMove:
     def __init__(self):
         self.steppers = {'extruder': 'extruder-stepper'}
         self.moves = []
+        self.drips = []
         self.enabled = []
     def lookup_stepper(self, name):
         if name not in self.steppers:
@@ -67,8 +68,9 @@ class FakeForceMove:
     def _force_enable(self, stepper):
         self.enabled.append(stepper)
         return True
-    def manual_move(self, stepper, dist, speed, accel=0.):
+    def manual_move(self, stepper, dist, speed, accel=0., drip=False):
         self.moves.append((stepper, dist, speed, accel))
+        self.drips.append(drip)
 
 
 class FakeGCode:
@@ -131,6 +133,8 @@ def test_retracts_backwards_within_bounds():
           "16 mm backwards at 20 mm/s, 1000 mm/s^2")
     check(p.force_move.enabled == ['extruder-stepper'],
           "the stepper is enabled for the move")
+    check(p.force_move.drips == [True],
+          "starts with the drip lead, not 250 ms (KAN-9622)")
     cmd(FakeGCmd({}))
     check(p.force_move.moves[-1][1] == -16., "default is max_distance")
 
