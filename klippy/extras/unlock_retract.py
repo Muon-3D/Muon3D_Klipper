@@ -25,7 +25,8 @@
 import logging
 import math
 
-STATUS_NONE, STATUS_RUNNING, STATUS_DONE, STATUS_ABORTED, STATUS_BUSY = range(5)
+(STATUS_NONE, STATUS_RUNNING, STATUS_DONE, STATUS_ABORTED,
+ STATUS_BUSY) = range(5)
 STATUS_NAMES = {STATUS_NONE: 'none', STATUS_RUNNING: 'running',
                 STATUS_DONE: 'done', STATUS_ABORTED: 'aborted',
                 STATUS_BUSY: 'busy'}
@@ -207,6 +208,7 @@ class UnlockRetract:
         self.connected_at = None
         self.consumed_seq = 0
         self.last = None
+        self.outcomes = {}
         self.arm_timer = None
         printer.register_event_handler("klippy:mcu_identify",
                                        self._handle_identify)
@@ -252,6 +254,7 @@ class UnlockRetract:
         self.fw_armed = False
         self.consumed_seq = 0
         self.last = None
+        self.outcomes = {}
         if self.mcu.try_lookup_command(CONFIG_FMT) is None:
             logging.warning("%s: the %s firmware has no unlock_retract;"
                             " the press uses COLD_RETRACT", self.name,
@@ -289,11 +292,17 @@ class UnlockRetract:
                 int(bool(invert_dir)), int(self.mcu_enable is not None),
                 enable_oid, enable_value, sample_ticks, debounce,
                 self.mcu.seconds_to_clock(self.start_delay), len(segs)))
+        # Config commands, not init ones: the config CRC then covers the
+        # profile, and a reconnect to an MCU that kept its config (CRC
+        # match, no reset) does not send them again
         for i, (interval, count, add) in enumerate(segs):
             self.mcu.add_config_cmd(
                 "unlock_retract_set_segment oid=%d index=%d interval=%d"
-                " count=%d add=%d" % (oid, i, interval, count, add),
-                is_init=True)
+                " count=%d add=%d" % (oid, i, interval, count, add))
+        # That reconnect gets this instead: disarmed, press count 0,
+        # matching the host's reset of its own state
+        self.mcu.add_config_cmd("unlock_retract_reset oid=%d" % (oid,),
+                                on_restart=True)
         cq = self.mcu.alloc_command_queue()
         self.arm_cmd = self.mcu.lookup_command(
             "unlock_retract_arm oid=%c enable=%c", cq=cq)
@@ -316,12 +325,14 @@ class UnlockRetract:
         self.fw_armed = False
         self.consumed_seq = 0
         self.last = None
+        self.outcomes = {}
         self.connected_at = self.reactor.monotonic()
     def _handle_disconnect(self):
         self.fw_armed = False
         self.connected_at = None
         self.consumed_seq = 0
         self.last = None
+        self.outcomes = {}
     def _handle_shutdown(self):
         self.fw_armed = False
 
@@ -361,6 +372,7 @@ class UnlockRetract:
             return
         prev = self.last
         self.last = state
+        self.outcomes[state['seq']] = state
         if armed is not None:
             self.fw_armed = bool(armed)
         elif state['status'] in (STATUS_RUNNING, STATUS_BUSY):
@@ -440,7 +452,19 @@ class UnlockRetract:
         if state is None:
             return self._fallback(gcmd, self.distance,
                                   "the toolhead did not retract")
-        self.consumed_seq = state['seq']
+        # Press macros run in press order, but may run late: this press
+        # is the oldest one not yet consumed, not always the latest
+        first = self.consumed_seq
+        pending = (state['seq'] - first) & 0xff
+        self.consumed_seq = seq = (first + 1) & 0xff
+        if pending > 1:
+            seqs = [(first + k) & 0xff for k in range(1, pending + 1)]
+            if any(self._moved(self.outcomes.get(q)) for q in seqs):
+                # Never a host retract on top of one the toolhead made
+                gcmd.respond_info("Unlock retract: the toolhead already"
+                                  " retracted for a later press")
+                return
+            state = self.outcomes.get(seq, state)
         if state['status'] == STATUS_RUNNING:
             state = self._wait_end(state)
         if state is None:
@@ -465,6 +489,12 @@ class UnlockRetract:
             raise gcmd.error("Unlock retract: toolhead retract did not"
                              " finish (status %s)" % (
                                  STATUS_NAMES.get(status, status),))
+
+    def _moved(self, state):
+        if state is None:
+            return True   # unknown: assume it moved, never retract twice
+        return (state['status'] in (STATUS_RUNNING, STATUS_DONE)
+                or state['steps'] > 0)
 
     def get_status(self, eventtime):
         last = self.last or {}

@@ -188,13 +188,17 @@ command_unlock_retract_set_segment(uint32_t *args)
     struct unlock_retract *u = oid_lookup(
         args[0], command_config_unlock_retract);
     uint8_t index = args[1];
-    if (index != u->loaded || index >= u->inject.nsegs || !args[3])
+    // In order; a segment already loaded may be sent again
+    if (index > u->loaded || index >= u->inject.nsegs || !args[3])
         shutdown("Invalid unlock_retract segment");
+    if (u->flags & UF_RUNNING)
+        shutdown("unlock_retract segment changed during the move");
     struct stepper_inject_seg *seg = &u->segs[index];
     seg->interval = args[2];
     seg->count = args[3];
     seg->add = args[4];
-    u->loaded++;
+    if (index == u->loaded)
+        u->loaded++;
 }
 DECL_COMMAND(command_unlock_retract_set_segment,
              "unlock_retract_set_segment oid=%c index=%c interval=%u"
@@ -222,7 +226,29 @@ command_unlock_retract_arm(uint32_t *args)
     }
     irq_enable();
 }
-DECL_COMMAND(command_unlock_retract_arm, "unlock_retract_arm oid=%c enable=%c");
+DECL_COMMAND(command_unlock_retract_arm,
+             "unlock_retract_arm oid=%c enable=%c");
+
+// The host reconnected to an MCU it did not reset (its config CRC
+// matched): back to the state after config, disarmed with no press
+void
+command_unlock_retract_reset(uint32_t *args)
+{
+    struct unlock_retract *u = oid_lookup(
+        args[0], command_config_unlock_retract);
+    irq_disable();
+    if (u->flags & UF_RUNNING) {
+        stepper_inject_end(u->stepper, &u->inject);
+        if (u->flags & UF_HAVE_ENABLE)
+            digital_out_restore(u->enable_oid);
+    }
+    u->flags &= UF_HAVE_ENABLE;
+    u->press_count = u->seq = 0;
+    u->status = US_NONE;
+    u->steps = u->clock = 0;
+    irq_enable();
+}
+DECL_COMMAND(command_unlock_retract_reset, "unlock_retract_reset oid=%c");
 
 void
 command_unlock_retract_query(uint32_t *args)

@@ -86,6 +86,7 @@ class FakeMCU:
         self.config_cbs = []
         self.config_cmds = []
         self.init_cmds = []
+        self.restart_cmds = []
         self.responses = {}
         self.oids = 5
         self.arm_cmd = FakeCmd()
@@ -98,7 +99,7 @@ class FakeMCU:
         self.config_cbs.append(cb)
     def build(self):
         # As mcu.py does on a reconnect: the oids are handed out again
-        self.config_cmds, self.init_cmds = [], []
+        self.config_cmds, self.init_cmds, self.restart_cmds = [], [], []
         self.oids = 5
         for cb in self.config_cbs:
             cb()
@@ -110,7 +111,10 @@ class FakeMCU:
         self.oids += 1
         return self.oids - 1
     def add_config_cmd(self, cmd, is_init=False, on_restart=False):
-        (self.init_cmds if is_init else self.config_cmds).append(cmd)
+        if on_restart:
+            self.restart_cmds.append(cmd)
+        else:
+            (self.init_cmds if is_init else self.config_cmds).append(cmd)
     def alloc_command_queue(self):
         return 'cq'
     def lookup_command(self, fmt, cq=None):
@@ -329,9 +333,16 @@ def test_config_commands():
                  'start_delay_ticks=12000'):
         check(part in cfg, (part, cfg))
     n = int(re.search(r'segment_count=(\d+)', cfg).group(1))
-    check(n == len(mcu.init_cmds) == len(obj.segments), n)
-    check(mcu.init_cmds[0].startswith(
-        'unlock_retract_set_segment oid=5 index=0 '), mcu.init_cmds[0])
+    # The segments are config commands, so the config CRC covers them and
+    # a CRC-matched reconnect (MCU not reset) never sends them again
+    segs = mcu.config_cmds[1:]
+    check(n == len(segs) == len(obj.segments), n)
+    check(segs[0].startswith('unlock_retract_set_segment oid=5 index=0 '),
+          segs[0])
+    check(mcu.init_cmds == [], mcu.init_cmds)
+    # ... and gets a reset instead, matching the host's own reset
+    check(mcu.restart_cmds == ['unlock_retract_reset oid=5'],
+          mcu.restart_cmds)
     check(printer.pins.allowed == ['toolhead:gpio3'], printer.pins.allowed)
 
 
@@ -507,6 +518,62 @@ def test_stuck_running_raises_and_never_doubles():
         check(printer.gcode.scripts == [], printer.gcode.scripts)
         return
     raise AssertionError("a retract that never ended was accepted")
+
+
+def test_reconnect_without_reset_resyncs():
+    # The toolhead stayed powered (openocd reset failed): the config CRC
+    # matches, so mcu.py sends only restart commands.  The firmware gets
+    # unlock_retract_reset (seq 0, disarmed); the host forgets its state.
+    printer, mcu, obj = armed()
+    press_fw(mcu, ur.STATUS_DONE, obj.steps)
+    run_press(printer, obj)
+    check(obj.consumed_seq == 1, obj.consumed_seq)
+    mcu.non_critical_disconnected = True
+    printer.send_event('disconnected')
+    mcu.non_critical_disconnected = False
+    mcu.build()
+    check(mcu.restart_cmds == ['unlock_retract_reset oid=5'],
+          mcu.restart_cmds)
+    mcu.fw = dict(mcu.fw, seq=0, status=ur.STATUS_NONE, steps=0, armed=0)
+    printer.send_event('reconnected')
+    check(obj.consumed_seq == 0 and not obj.fw_armed, obj.consumed_seq)
+    press_fw(mcu, ur.STATUS_DONE, obj.steps)
+    run_press(printer, obj)
+    check(printer.gcode.scripts == [], printer.gcode.scripts)
+
+
+def test_late_macros_never_retract_on_top():
+    # Two presses the toolhead retracted for, both macros run late: the
+    # first sees seq 2 while it is consuming press 1
+    printer, mcu, obj = armed()
+    press_fw(mcu, ur.STATUS_DONE, obj.steps)
+    mcu.responses['unlock_retract_event'](dict(mcu.fw))
+    press_fw(mcu, ur.STATUS_DONE, obj.steps)
+    mcu.responses['unlock_retract_event'](dict(mcu.fw))
+    run_press(printer, obj)
+    run_press(printer, obj)
+    check(printer.gcode.scripts == [], printer.gcode.scripts)
+    check(obj.consumed_seq == 2, obj.consumed_seq)
+
+
+def test_late_macros_after_two_refusals_retract_each():
+    printer, mcu, obj = armed()
+    for _ in range(2):
+        press_fw(mcu, ur.STATUS_BUSY)
+        mcu.responses['unlock_retract_event'](dict(mcu.fw))
+    run_press(printer, obj)
+    run_press(printer, obj)
+    check(printer.gcode.scripts == ['COLD_RETRACT DISTANCE=16.000'] * 2,
+          printer.gcode.scripts)
+
+
+def test_late_macro_with_unknown_older_press_does_nothing():
+    # The event for press 1 was lost: assume it moved
+    printer, mcu, obj = armed()
+    press_fw(mcu, ur.STATUS_BUSY)
+    press_fw(mcu, ur.STATUS_BUSY)
+    run_press(printer, obj)
+    check(printer.gcode.scripts == [], printer.gcode.scripts)
 
 
 def test_press_while_printing_is_consumed():

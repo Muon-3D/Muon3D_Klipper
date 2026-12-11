@@ -32,6 +32,7 @@ void command_config_unlock_retract(uint32_t *args);
 void command_unlock_retract_set_segment(uint32_t *args);
 void command_unlock_retract_arm(uint32_t *args);
 void command_unlock_retract_query(uint32_t *args);
+void command_unlock_retract_reset(uint32_t *args);
 void unlock_retract_task(void);
 void unlock_retract_shutdown(void);
 
@@ -620,6 +621,49 @@ test_shutdown_mid_move(void)
     check(last_state.v[F_ARMED] == 0, "disarmed by the shutdown");
 }
 
+// A CRC-matched reconnect: segments sent again must be harmless, and
+// unlock_retract_reset starts the press count over, disarmed
+static void
+test_resend_and_reset(void)
+{
+    setup();
+    int i;
+    for (i = 0; i < SEG_COUNT; i++) {
+        uint32_t ss[] = { UR_OID, i, SEGS[i][0], SEGS[i][1]
+                          , (uint32_t)SEGS[i][2] };
+        command_unlock_retract_set_segment(ss);
+    }
+    check(1, "segments sent again do not shut down");
+    arm(1);
+    run_until(sim_now + 10 * MS);
+    press(1);
+    run_until(sim_now + 600 * MS);
+    check(nsteps == PLAN_STEPS, "the profile is unchanged by the resend");
+    arm(1);
+    uint32_t r[] = { UR_OID };
+    command_unlock_retract_reset(r);
+    query();
+    check(last_state.v[F_SEQ] == 0 && last_state.v[F_STATUS] == US_NONE
+          && last_state.v[F_ARMED] == 0, "reset: seq 0, no press, disarmed");
+    press(0);
+    run_until(sim_now + 10 * MS);
+    press(1);
+    run_until(sim_now + 300 * MS);
+    check(nsteps == PLAN_STEPS, "no move after reset until armed");
+    // Reset mid-move stops it and puts the pins back
+    arm(1);
+    press(0);
+    run_until(sim_now + 10 * MS);
+    press(1);
+    run_until(sim_now + 50 * MS);
+    int before = nsteps;
+    command_unlock_retract_reset(r);
+    run_until(sim_now + 500 * MS);
+    check(before > PLAN_STEPS && nsteps == before, "reset stops a move");
+    check(pin_level[ENABLE_PIN] == 0 && pin_level[DIR_PIN] == 0
+          , "reset puts enable and dir back");
+}
+
 int
 main(void)
 {
@@ -635,6 +679,7 @@ main(void)
         { "reset_clock_mid_move", test_reset_clock_mid_move },
         { "disarm_mid_move", test_disarm_mid_move },
         { "shutdown_mid_move", test_shutdown_mid_move },
+        { "resend_and_reset", test_resend_and_reset },
     };
     unsigned i;
     for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
