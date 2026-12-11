@@ -33,7 +33,8 @@ STATUS_NAMES = {STATUS_NONE: 'none', STATUS_RUNNING: 'running',
                 STATUS_DONE: 'done', STATUS_ABORTED: 'aborted',
                 STATUS_BUSY: 'busy'}
 
-MAX_SEGMENTS = 255     # segment_count is a byte
+MAX_SEGMENTS = 1024    # the firmware takes up to 4096
+RP2040_CLOCK_FREQ = 12000000.
 MAX_COUNT = 0xffff     # one segment's step count is a uint16
 ARM_CHECK_TIME = 0.1
 DRIVER_RETRY_TIME = 0.5    # after a failed driver check
@@ -45,7 +46,7 @@ END_MARGIN = 0.5
 CONFIG_FMT = ("config_unlock_retract oid=%c stepper_oid=%c button_pin=%u"
               " pull_up=%c invert=%c dir=%c has_enable=%c enable_oid=%c"
               " enable_value=%c sample_ticks=%u debounce_count=%c"
-              " start_delay_ticks=%u segment_count=%c")
+              " start_delay_ticks=%u segment_count=%hu")
 QUERY_FMT = "unlock_retract_query oid=%c"
 STATE_FMT = ("unlock_retract_state oid=%c seq=%c status=%c steps=%u"
              " clock=%u armed=%c")
@@ -228,6 +229,17 @@ class UnlockRetract:
         gcode.register_command('UNLOCK_RETRACT', self.cmd_UNLOCK_RETRACT,
                                desc=self.cmd_UNLOCK_RETRACT_help)
 
+    def _plan(self, freq):
+        steps, segs = plan_segments(self.distance,
+                                    self.stepper.get_step_dist(),
+                                    self.velocity, self.accel, freq,
+                                    self.max_error)
+        if len(segs) > MAX_SEGMENTS:
+            raise self.printer.config_error(
+                "[%s] the profile needs %d segments (max %d); raise"
+                " max_error or lower accel" % (self.name, len(segs),
+                                                MAX_SEGMENTS))
+        self.steps, self.segments, self.clock_freq = steps, segs, freq
     def _handle_identify(self):
         # The extruder loads after the extras, so it is looked up now.  The
         # config callback is registered now too, so it runs after the
@@ -247,6 +259,17 @@ class UnlockRetract:
                 "[%s] the stepper's enable pin must be on the stepper's MCU"
                 % (self.name,))
         self.tmc = self._lookup_driver()
+        # Plan the profile now, not in _build_config: 104864 steps take
+        # about a second on a CM4, and inside the config callbacks that
+        # pushed buttons_query's clock (get_query_slot, handed out by an
+        # earlier callback) into the past: "Timer too close" on connect.
+        # The toolhead may not be identified yet: assume the rp2040's
+        # 12 MHz and replan in _build_config if it differs.
+        try:
+            freq = float(self.mcu.seconds_to_clock(1.))
+        except Exception:
+            freq = 0.
+        self._plan(freq or RP2040_CLOCK_FREQ)
         self.mcu.register_config_callback(self._build_config)
         if getattr(self.mcu, "is_non_critical", False):
             self.printer.register_event_handler(
@@ -269,16 +292,14 @@ class UnlockRetract:
                             " the press uses COLD_RETRACT", self.name,
                             self.mcu.get_name())
             return
-        self.clock_freq = freq = float(self.mcu.seconds_to_clock(1.))
-        step_dist = self.stepper.get_step_dist()
-        steps, segs = plan_segments(self.distance, step_dist, self.velocity,
-                                    self.accel, freq, self.max_error)
-        if len(segs) > MAX_SEGMENTS:
-            raise self.printer.config_error(
-                "[%s] the profile needs %d segments (max %d); raise"
-                " max_error or lower accel" % (self.name, len(segs),
-                                                MAX_SEGMENTS))
-        self.steps, self.segments = steps, segs
+        freq = float(self.mcu.seconds_to_clock(1.))
+        if freq != self.clock_freq or not self.segments:
+            # Normally planned at identify: slow here (it delays the rest
+            # of the config past query slots already handed out)
+            logging.warning("%s: planning the profile during config"
+                            " (%.0f Hz)", self.name, freq)
+            self._plan(freq)
+        segs = self.segments
         # Retract is the negative direction: set_next_step_dir sends
         # sdir ^ invert_dir with sdir 0 for negative steps
         invert_dir = self.stepper.get_dir_inverted()[0]
@@ -320,7 +341,8 @@ class UnlockRetract:
         self.mcu.register_response(self._handle_event,
                                    "unlock_retract_event", oid)
         logging.info("%s: %d steps in %d segments, %.0f mm/s, %.0f mm/s^2",
-                     self.name, steps, len(segs), self.velocity, self.accel)
+                     self.name, self.steps, len(segs), self.velocity,
+                     self.accel)
 
     # Connection lifecycle
     def _handle_connect(self):

@@ -25,8 +25,8 @@ from extras import unlock_retract  # noqa: E402
 CLOCK_FREQ = 12000000
 MAX_ERR = .000025
 # core/M1/core.cfg [extruder]: rotation_distance 36.1, gear_ratio 91:10,
-# microsteps 16, full_steps_per_rotation 400; [unlock_retract] 16 mm at
-# 100 mm/s and 1000 mm/s^2
+# microsteps 16, full_steps_per_rotation 400; [unlock_retract] 65 mm at
+# 100 mm/s and 3000 mm/s^2
 STEP_DIST = 36.1 / (400 * 16 * 91. / 10.)
 
 VARIANTS = {
@@ -38,9 +38,9 @@ VARIANTS = {
 
 
 def write_segs(path):
-    steps, segs = unlock_retract.plan_segments(16., STEP_DIST, 100., 1000.,
+    steps, segs = unlock_retract.plan_segments(65., STEP_DIST, 100., 3000.,
                                                CLOCK_FREQ, MAX_ERR)
-    ideal = unlock_retract.step_times(steps, STEP_DIST, 100., 1000.)
+    ideal = unlock_retract.step_times(steps, STEP_DIST, 100., 3000.)
     with open(path, 'w') as f:
         f.write("#define PLAN_STEPS %d\n#define SEG_COUNT %d\n"
                 "#define MAX_ERR_TICKS %.1f\n" % (

@@ -20,7 +20,8 @@ struct stepper_inject {
     const struct stepper_inject_seg *segs;
     uint32_t saved_next_step_time, saved_waketime, saved_position;
     uint32_t steps_done;
-    uint8_t nsegs, pos, status;
+    uint16_t nsegs, pos;
+    uint8_t status;
 };
 
 enum { SI_IDLE, SI_RUNNING, SI_DONE, SI_ABORTED };

@@ -304,17 +304,21 @@ def replay(segs):
 
 
 def test_m1_profile_follows_the_trapezoid():
-    steps, segs = ur.plan_segments(16., STEP_DIST, 100., 1000., FREQ,
+    # core.cfg: 65 mm at 100 mm/s, 3000 mm/s^2
+    steps, segs = ur.plan_segments(65., STEP_DIST, 100., 3000., FREQ,
                                    .000025)
-    check(steps == round(16. / STEP_DIST), steps)
-    check(len(segs) <= ur.MAX_SEGMENTS, len(segs))
+    check(steps == round(65. / STEP_DIST), steps)
+    # well inside the table, with room for a slower ramp
+    check(len(segs) * 2 <= ur.MAX_SEGMENTS, len(segs))
     times = replay(segs)
-    ideal = [t * FREQ for t in ur.step_times(steps, STEP_DIST, 100., 1000.)]
+    ideal = [t * FREQ for t in ur.step_times(steps, STEP_DIST, 100., 3000.)]
     check(len(times) == steps, (len(times), steps))
     worst = max(abs(a - b) for a, b in zip(times, ideal))
     check(worst <= .000025 * FREQ, worst)
-    # 5 mm up to 100 mm/s, 6 mm at 100 mm/s, 5 mm down: 0.26 s
-    check(abs(times[-1] / FREQ - .26) < .001, times[-1] / FREQ)
+    # 1.67 mm up to 100 mm/s, 61.67 mm at 100 mm/s, 1.67 mm down: 0.683 s
+    check(abs(times[-1] / FREQ - (2 * 100. / 3000. + (65. - 2 * 100. ** 2
+                                  / 6000.) / 100.)) < .001,
+          times[-1] / FREQ)
     # the step rate never spikes past twice the cruise rate
     fastest = min(b - a for a, b in zip(times, times[1:]))
     check(fastest >= .5 * STEP_DIST / 100. * FREQ, fastest)
@@ -368,6 +372,24 @@ def test_config_commands():
     check(mcu.restart_cmds == ['unlock_retract_reset oid=5'],
           mcu.restart_cmds)
     check(printer.pins.allowed == ['toolhead:gpio3'], printer.pins.allowed)
+
+
+def test_profile_is_not_planned_inside_the_config_callbacks():
+    # Cutter, 11 Dec: "MCU 'toolhead' error during config: Timer too
+    # close".  Planning 104864 steps inside _build_config delayed the rest
+    # of the config past buttons_query's query slot clock.
+    calls = []
+    real = ur.plan_segments
+    ur.plan_segments = lambda *a: calls.append(a) or real(*a)
+    try:
+        printer, mcu, obj = make()
+        n = len(calls)
+        check(n == 1, "planned %d times before the first config" % n)
+        mcu.build()
+        mcu.build()
+        check(len(calls) == n, "planned inside the config callbacks")
+    finally:
+        ur.plan_segments = real
 
 
 def test_old_firmware_configures_nothing_and_falls_back():
@@ -704,7 +726,8 @@ def test_m1_config():
     check(sect['stepper'] == cold['stepper'] == 'extruder', sect)
     for k in ('velocity', 'accel'):
         check(float(sect[k]) == float(cold[k]), k)
-    check(float(sect['distance']) == float(cold['max_distance']) == 16.,
+    # 65 mm, Harry 2026-12-11 (was 16)
+    check(float(sect['distance']) == float(cold['max_distance']) == 65.,
           sect)
 
 
@@ -715,7 +738,7 @@ def test_press_macro_never_retracts_twice():
     body = re.sub(r'^\s*[;#].*$', '', m.group(1), flags=re.M)
     block = re.search(r"\{% if 'unlock_retract' in printer %\}\s*"
                       r"UNLOCK_RETRACT\s*\{% else %\}\s*"
-                      r"COLD_RETRACT DISTANCE=16\s*\{% endif %\}", body)
+                      r"COLD_RETRACT DISTANCE=65\s*\{% endif %\}", body)
     check(block, "UNLOCK_RETRACT and COLD_RETRACT are not exclusive")
     check(body.count('UNLOCK_RETRACT\n') == 1, "UNLOCK_RETRACT once")
     check(body.count('COLD_RETRACT') == 1, "COLD_RETRACT once")

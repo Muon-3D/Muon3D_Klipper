@@ -39,7 +39,8 @@ struct unlock_retract {
     struct gpio_in pin;
     uint32_t sample_ticks, start_delay, clock, steps;
     uint8_t flags, invert, dir, enable_oid, enable_value;
-    uint8_t debounce, press_count, seq, status, loaded;
+    uint8_t debounce, press_count, seq, status;
+    uint16_t loaded;
     struct stepper_inject_seg segs[0];
 };
 
@@ -50,6 +51,9 @@ enum {
 
 // Reported status (klippy/extras/unlock_retract.py has the same values)
 enum { US_NONE, US_RUNNING, US_DONE, US_ABORTED, US_BUSY };
+
+// Fits oid_alloc's 16-bit size; klippy's profile is a few hundred
+#define MAX_SEGMENTS 4096
 
 static struct task_wake unlock_retract_wake;
 
@@ -148,8 +152,8 @@ DECL_TASK(unlock_retract_task);
 void
 command_config_unlock_retract(uint32_t *args)
 {
-    uint8_t count = args[12];
-    if (!count)
+    uint16_t count = args[12];
+    if (!count || count > MAX_SEGMENTS)
         shutdown("Invalid unlock_retract segment_count");
     struct unlock_retract *u = oid_alloc(
         args[0], command_config_unlock_retract
@@ -180,14 +184,14 @@ DECL_COMMAND(command_config_unlock_retract,
              "config_unlock_retract oid=%c stepper_oid=%c button_pin=%u"
              " pull_up=%c invert=%c dir=%c has_enable=%c enable_oid=%c"
              " enable_value=%c sample_ticks=%u debounce_count=%c"
-             " start_delay_ticks=%u segment_count=%c");
+             " start_delay_ticks=%u segment_count=%hu");
 
 void
 command_unlock_retract_set_segment(uint32_t *args)
 {
     struct unlock_retract *u = oid_lookup(
         args[0], command_config_unlock_retract);
-    uint8_t index = args[1];
+    uint16_t index = args[1];
     // In order; a segment already loaded may be sent again
     if (index > u->loaded || index >= u->inject.nsegs || !args[3])
         shutdown("Invalid unlock_retract segment");
@@ -201,7 +205,7 @@ command_unlock_retract_set_segment(uint32_t *args)
         u->loaded++;
 }
 DECL_COMMAND(command_unlock_retract_set_segment,
-             "unlock_retract_set_segment oid=%c index=%c interval=%u"
+             "unlock_retract_set_segment oid=%c index=%hu interval=%u"
              " count=%hu add=%hi");
 
 void

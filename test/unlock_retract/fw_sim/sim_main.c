@@ -63,7 +63,7 @@ static uint8_t pin_level[32], input_level[32];
 static int both_edge;
 static uint8_t enable_host_state;   // the digital_out's own state
 
-#define MAX_STEPS 60000
+#define MAX_STEPS 240000
 static uint32_t step_time[MAX_STEPS];
 static uint8_t step_dir[MAX_STEPS], step_enabled[MAX_STEPS];
 static int nsteps;
@@ -427,7 +427,7 @@ test_full_retract(void)
     press(0);
     run_until(sim_now + 20 * MS);
     press(1);
-    run_until(sim_now + 600 * MS);
+    run_until(sim_now + 1200 * MS);
     check(nsteps == PLAN_STEPS, "takes every planned step");
     check(late_events == 0, "no timer ran late");
     double latency = (double)(step_time[0] - t_press) / MS;
@@ -482,7 +482,7 @@ test_not_armed(void)
     press(0);
     run_until(sim_now + 10 * MS);
     press(1);
-    run_until(sim_now + 600 * MS);
+    run_until(sim_now + 1200 * MS);
     check(nsteps == PLAN_STEPS, "a fresh press after the arm moves");
     // A bounce shorter than the debounce does nothing
     arm(1);
@@ -505,7 +505,7 @@ test_busy(void)
     arm(1);
     run_until(sim_now + 20 * MS);
     press(1);
-    run_until(sim_now + 600 * MS);
+    run_until(sim_now + 1200 * MS);
     check(nsteps == 200, "only the host's steps run");
     check(last_event.v[F_STATUS] == US_BUSY && last_event.v[F_STEPS] == 0
           , "reports busy");
@@ -535,7 +535,7 @@ collision_run(int with_press, int32_t *pos, uint32_t *t_cmd)
     // Host schedules its next move 100 ms ahead, from its last step clock
     uint32_t first = sim_now + 100 * MS - host_last;
     host_move(1, first, MS, 5);
-    run_until(sim_now + 600 * MS);
+    run_until(sim_now + 1200 * MS);
     *pos = host_position();
     return host_last + first;
 }
@@ -637,7 +637,7 @@ test_resend_and_reset(void)
     arm(1);
     run_until(sim_now + 10 * MS);
     press(1);
-    run_until(sim_now + 600 * MS);
+    run_until(sim_now + 1200 * MS);
     check(nsteps == PLAN_STEPS, "the profile is unchanged by the resend");
     arm(1);
     uint32_t r[] = { UR_OID };
