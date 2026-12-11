@@ -141,6 +141,56 @@ class UnlockReportsGuardOffset(_M1TestCase):
         self.assertNotIn(NOTE, self.m1.names())
 
 
+class UnlockBeforeTheArm(_M1TestCase):
+    # KAN-9622: the toolhead arms its own retract as soon as it is
+    # configured, before the press macro's arm. A press then runs only
+    # UNLOCK_RETRACT FALLBACK=0, but if the toolhead retracted, the guard
+    # offset it leaves must still be cleared.
+    def setUp(self):
+        super().setUp()
+        self.m1.printer.add_object('contact_guard', Status({
+            'contact': True, 'load': 717295, 'active': False,
+            'enabled': True}))
+        self.m1.gcode.register_command('SET_CONTACT_GUARD', self.m1._record)
+        self.ur = Status({'press_moved': False})
+        self.m1.printer.add_object('unlock_retract', self.ur)
+        self.m1.print_stats['state'] = 'standby'
+
+    def press(self, moved):
+        def unlock_retract(gcmd):
+            # The press's outcome is known only once UNLOCK_RETRACT ran
+            self.m1._record(gcmd)
+            self.ur.status['press_moved'] = moved
+        self.ur.status['press_moved'] = not moved   # a stale value
+        self.m1.gcode.register_command('UNLOCK_RETRACT', None)
+        self.m1.gcode.register_command('UNLOCK_RETRACT', unlock_retract)
+        self.m1.run('TOOLHEAD_UMBILICAL_UNLOCK_BUTTON_PRESSED')
+        return self.m1.names()
+
+    def test_toolhead_retract_clears_the_guard_offset(self):
+        names = self.press(moved=True)
+        self.assertIn('UNLOCK_RETRACT', names, self.m1.timeline)
+        self.assertNotIn('COLD_RETRACT', names)
+        self.assertEqual(names.count('SET_CONTACT_GUARD'), 1,
+                         self.m1.timeline)
+        self.assertLess(names.index('UNLOCK_RETRACT'),
+                        names.index('SET_CONTACT_GUARD'))
+        self.assertTrue(any(MESSAGE in r for r in self.m1.responses),
+                        self.m1.responses)
+
+    def test_no_toolhead_retract_leaves_it(self):
+        names = self.press(moved=False)
+        self.assertIn('UNLOCK_RETRACT', names, self.m1.timeline)
+        self.assertNotIn('SET_CONTACT_GUARD', names, self.m1.timeline)
+        self.assertFalse(any(MESSAGE in r for r in self.m1.responses))
+
+    def test_armed_press_clears_it_once(self):
+        self.arm_unlock()
+        names = self.press(moved=True)
+        self.assertEqual(names.count('SET_CONTACT_GUARD'), 1,
+                         self.m1.timeline)
+
+
 class UnlockWithoutGuard(_M1TestCase):
     def test_nothing_without_contact_guard(self):
         self.m1.print_stats['state'] = 'paused'

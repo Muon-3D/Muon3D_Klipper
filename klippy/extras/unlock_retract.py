@@ -5,7 +5,7 @@
 # The M1's unlock button frees the umbilical, and unplugging the umbilical
 # powers the toolhead off.  The host's COLD_RETRACT starts ~0.3 s after the
 # press (50 ms button debounce plus the 250 ms move lead from idle), so a
-# quick user could unplug before the 16 mm retract finished and leave
+# quick user could unplug before the 65 mm retract finished and leave
 # filament caught in the gears.
 #
 # With this section the toolhead firmware (src/unlock_retract.c) watches
@@ -24,6 +24,10 @@
 # began after the arm, and only when the extruder has no steps running or
 # queued; a host move scheduled during the retract ends it at once (see
 # stepper_inject_* in src/stepper.c), so the two never step together.
+#
+# Debounce: the firmware takes the debounce_delay of the gcode_button on
+# the same pin, so it never retracts for a glitch that the press macro
+# (heater off, stepper off, guard offset) never sees.
 import logging
 import math
 
@@ -176,8 +180,6 @@ class UnlockRetract:
                                         maxval=200.)
         self.accel = config.getfloat('accel', 1000., above=0.,
                                      maxval=10000.)
-        self.debounce_time = config.getfloat('debounce_time', .005,
-                                             above=0., maxval=.1)
         self.sample_time = config.getfloat('sample_time', .001,
                                            above=0., maxval=.01)
         self.start_delay = config.getfloat('start_delay', .001,
@@ -202,6 +204,7 @@ class UnlockRetract:
         ppins.allow_multi_use_pin(pin_desc.strip().lstrip('!^~'))
         self.button = ppins.lookup_pin(pin_desc, can_invert=True,
                                        can_pullup=True)
+        self.debounce_time = self._button_debounce(config, pin_desc)
         self.mcu = self.button['chip']
         self.stepper = self.mcu_enable = self.tmc = None
         self.driver_checked_at = None
@@ -218,6 +221,7 @@ class UnlockRetract:
         self.consumed_seq = 0
         self.last = None
         self.outcomes = {}
+        self.press_moved = False
         self.arm_timer = None
         printer.register_event_handler("klippy:mcu_identify",
                                        self._handle_identify)
@@ -229,6 +233,24 @@ class UnlockRetract:
         gcode.register_command('UNLOCK_RETRACT', self.cmd_UNLOCK_RETRACT,
                                desc=self.cmd_UNLOCK_RETRACT_help)
 
+    def _button_debounce(self, config, pin_desc):
+        # The firmware must not be more eager than the press macro's own
+        # gcode_button: a glitch it retracted for, but klippy debounced
+        # away, would leave the heater on, the stepper enabled and the
+        # guard offset latched.  So the gcode_button on this pin sets it.
+        want = ' '.join(pin_desc.split())
+        for sect in config.get_prefix_sections('gcode_button '):
+            pin = sect.get('pin', None, note_valid=False)
+            if pin is not None and ' '.join(pin.split()) == want:
+                return sect.getfloat('debounce_delay', 0., minval=0.,
+                                     note_valid=False)
+        return config.getfloat('debounce_time', .015, minval=0.,
+                               maxval=.1)
+    def _debounce_samples(self):
+        # Pressed on that many consecutive samples: pressed for at least
+        # debounce_time, as gcode_button's debounce requires
+        return max(2, min(255, int(math.ceil(
+            self.debounce_time / self.sample_time - 1e-9)) + 1))
     def _plan(self, freq):
         steps, segs = plan_segments(self.distance,
                                     self.stepper.get_step_dist(),
@@ -309,8 +331,7 @@ class UnlockRetract:
         else:
             enable_oid = enable_value = 0
         sample_ticks = self.mcu.seconds_to_clock(self.sample_time)
-        debounce = max(1, min(255, int(math.ceil(
-            self.debounce_time / self.sample_time))))
+        debounce = self._debounce_samples()
         self.oid = oid = self.mcu.create_oid()
         self.mcu.add_config_cmd(
             "config_unlock_retract oid=%d stepper_oid=%d button_pin=%s"
@@ -530,6 +551,10 @@ class UnlockRetract:
         # FALLBACK=0: only account for a toolhead retract (the press macro
         # while its own arm is still off), never a host one
         fallback = gcmd.get_int('FALLBACK', 1, minval=0, maxval=1)
+        # Whether the toolhead itself moved for this press: the press macro
+        # reads it (press_moved) to clear the guard offset whatever arm
+        # state it saw
+        self.press_moved = False
         if self.oid is None:
             if fallback:
                 self._fallback(gcmd, self.distance,
@@ -552,6 +577,7 @@ class UnlockRetract:
         if pending > 1:
             seqs = [(first + k) & 0xff for k in range(1, pending + 1)]
             if any(self._moved(self.outcomes.get(q)) for q in seqs):
+                self.press_moved = True
                 # Never a host retract on top of one the toolhead made;
                 # but the latest may still be moving: let it finish
                 # before the macro disables the stepper
@@ -561,6 +587,7 @@ class UnlockRetract:
                                   " retracted for a later press")
                 return
             state = self.outcomes.get(seq, state)
+        self.press_moved = self._moved(state)
         if state['status'] == STATUS_RUNNING:
             state = self._wait_end(state)
         if state is None:
@@ -609,6 +636,7 @@ class UnlockRetract:
             'armed': self.fw_armed,
             'last_status': STATUS_NAMES.get(last.get('status'), 'none'),
             'last_steps': last.get('steps', 0),
+            'press_moved': self.press_moved,
             'driver_error': self.driver_error,
             'driver_fault': self.driver_fault,
         }

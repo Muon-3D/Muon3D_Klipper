@@ -250,7 +250,9 @@ class FakeConfig:
         self.values = dict(values or {})
         self.values.setdefault('button_pin', '!toolhead:gpio3')
         self.sections = sections if sections is not None else {
-            'cold_retract': {'max_distance': 16.}}
+            'cold_retract': {'max_distance': 16.},
+            'gcode_button toolhead_umbilical_unlock_button': {
+                'pin': '!toolhead:gpio3', 'debounce_delay': .015}}
     def get_printer(self):
         return self.printer
     def get_name(self):
@@ -264,13 +266,17 @@ class FakeConfig:
         return name in self.sections
     def getsection(self, name):
         sect = self.sections[name]
-        return Obj(getfloat=lambda n, d=None, **kw: float(sect.get(n, d)))
+        return Obj(get=lambda n, d=None, **kw: sect.get(n, d),
+                   getfloat=lambda n, d=None, **kw: float(sect.get(n, d)))
+    def get_prefix_sections(self, prefix):
+        return [self.getsection(n) for n in self.sections
+                if n.startswith(prefix)]
 
 
-def make(has_fw=True, values=None, connect=True):
+def make(has_fw=True, values=None, connect=True, sections=None):
     mcu = FakeMCU(has_fw)
     printer = FakePrinter(mcu)
-    obj = ur.UnlockRetract(FakeConfig(printer, values))
+    obj = ur.UnlockRetract(FakeConfig(printer, values, sections))
     printer.send_event('klippy:mcu_identify')
     mcu.build()
     if connect:
@@ -357,7 +363,7 @@ def test_config_commands():
     # is inverted so the firmware drives it low to enable
     for part in ('button_pin=gpio3', 'pull_up=0', 'invert=1', 'dir=1',
                  'has_enable=1', 'enable_oid=4', 'enable_value=0',
-                 'sample_ticks=12000', 'debounce_count=5',
+                 'sample_ticks=12000', 'debounce_count=16',
                  'start_delay_ticks=12000'):
         check(part in cfg, (part, cfg))
     n = int(re.search(r'segment_count=(\d+)', cfg).group(1))
@@ -372,6 +378,34 @@ def test_config_commands():
     check(mcu.restart_cmds == ['unlock_retract_reset oid=5'],
           mcu.restart_cmds)
     check(printer.pins.allowed == ['toolhead:gpio3'], printer.pins.allowed)
+
+
+def debounce_count(mcu):
+    return int(re.search(r'debounce_count=(\d+)', mcu.config_cmds[0])
+               .group(1))
+
+
+def test_debounce_follows_the_gcode_button():
+    # The firmware must never retract for a press the press macro's
+    # gcode_button debounces away: pressed on N consecutive 1 ms samples
+    # spans N-1 ms, so 15 ms needs 16
+    printer, mcu, obj = make()
+    check(obj.debounce_time == .015, obj.debounce_time)
+    check(debounce_count(mcu) == 16, mcu.config_cmds[0])
+    sects = {'cold_retract': {'max_distance': 16.},
+             'gcode_button other': {'pin': 'toolhead:gpio9',
+                                    'debounce_delay': .001},
+             'gcode_button unlock': {'pin': '!toolhead:gpio3',
+                                     'debounce_delay': .03}}
+    printer, mcu, obj = make(sections=sects)
+    check(obj.debounce_time == .03, obj.debounce_time)
+    check(debounce_count(mcu) == 31, mcu.config_cmds[0])
+    # No gcode_button on the pin: its own option, 15 ms by default
+    del sects['gcode_button unlock']
+    printer, mcu, obj = make(sections=sects)
+    check(obj.debounce_time == .015, obj.debounce_time)
+    printer, mcu, obj = make(sections=sects, values={'debounce_time': .02})
+    check(debounce_count(mcu) == 21, mcu.config_cmds[0])
 
 
 def test_profile_is_not_planned_inside_the_config_callbacks():
@@ -687,6 +721,27 @@ def test_fallback_0_accounts_for_the_press_only():
     check(printer.gcode.scripts == [], printer.gcode.scripts)
 
 
+def test_press_moved_reports_this_press():
+    # The press macro clears the guard offset on press_moved, also before
+    # its own arm (FALLBACK=0)
+    printer, mcu, obj = armed()
+    check(obj.get_status(0)['press_moved'] is False, "starts False")
+    press_fw(mcu, ur.STATUS_DONE, obj.steps)
+    run_press(printer, obj, {'FALLBACK': 0})
+    check(obj.get_status(0)['press_moved'] is True, "FALLBACK=0 done")
+    run_press(printer, obj, {'FALLBACK': 0})
+    check(obj.get_status(0)['press_moved'] is False, "no press: stale")
+    press_fw(mcu, ur.STATUS_BUSY)
+    run_press(printer, obj, {'FALLBACK': 0})
+    check(obj.get_status(0)['press_moved'] is False, "busy")
+    press_fw(mcu, ur.STATUS_ABORTED, steps=3)
+    run_press(printer, obj, {'FALLBACK': 0})
+    check(obj.get_status(0)['press_moved'] is True, "cut short")
+    press_fw(mcu, ur.STATUS_DONE, obj.steps)
+    run_press(printer, obj)
+    check(obj.get_status(0)['press_moved'] is True, "armed done")
+
+
 def test_press_while_printing_is_consumed():
     printer, mcu, obj = armed()
     printer.state = 'printing'
@@ -729,6 +784,26 @@ def test_m1_config():
     # 65 mm, Harry 2026-12-11 (was 16)
     check(float(sect['distance']) == float(cold['max_distance']) == 65.,
           sect)
+
+
+def prefix_sections(text, *prefixes):
+    names = re.findall(r'^\[([^\]]+)\]', text, re.M)
+    return {n: section(text, n) for n in names if n.startswith(prefixes)}
+
+
+def test_m1_firmware_debounce_matches_the_gcode_button():
+    core = read(os.path.join(M1, 'core.cfg'))
+    sect = section(core, 'unlock_retract')
+    button = section(core, 'gcode_button toolhead_umbilical_unlock_button')
+    check('debounce_time' not in sect, "set by the gcode_button only")
+    sects = prefix_sections(core, 'cold_retract', 'gcode_button ')
+    printer, mcu, obj = make(
+        values={k: v for k, v in sect.items() if k == 'button_pin'},
+        sections=sects)
+    delay = float(button['debounce_delay'])
+    check(obj.debounce_time == delay, (obj.debounce_time, delay))
+    span = (debounce_count(mcu) - 1) * obj.sample_time
+    check(span >= delay - 1e-9, (span, delay))
 
 
 def test_press_macro_never_retracts_twice():
