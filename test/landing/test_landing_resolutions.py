@@ -18,7 +18,7 @@ failing. One test class per resolution:
       as "stop here", not as an error.
   B4  homing.cfg: both motors home at 0.6 A (KAN-3813), both put back.
   B5  toolhead.cfg / core.cfg: nothing calls FORCE_MOVE (it is off); the
-      umbilical unlock retract is COLD_RETRACT DISTANCE=16, the limit of
+      umbilical unlock retract is COLD_RETRACT DISTANCE=65, the limit of
       [cold_retract].
   B6  muon_guard's allowlist: test/muon_guard/test_muon_guard.py (not here).
   KAN-3387: the start gate shows no button-less macro prompt (the Z power
@@ -634,9 +634,9 @@ class B5ForceMove(unittest.TestCase):
         lines = macro_lines(os.path.join(MACROS, 'toolhead.cfg'),
                             'TOOLHEAD_UMBILICAL_UNLOCK_BUTTON_PRESSED')
         retracts = [l for l in lines if l.startswith('COLD_RETRACT')]
-        self.assertEqual(retracts, ['COLD_RETRACT DISTANCE=16'])
+        self.assertEqual(retracts, ['COLD_RETRACT DISTANCE=65'])
         limit = float(section(CORE, 'cold_retract')['max_distance'])
-        self.assertEqual(limit, 16.)
+        self.assertEqual(limit, 65.)
         self.assertEqual(section(CORE, 'cold_retract')['stepper'],
                          'extruder')
         # the retract is in the branch that touches the hot end, after the

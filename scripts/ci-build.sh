@@ -313,6 +313,15 @@ $PYTHON test/cold_retract/test_cold_retract.py
 $PYTHON test/buttons/test_unlock_first_press.py
 finish_test cold_retract "Test cold_retract and that FORCE_MOVE is off"
 
+# MUON: the toolhead runs the unlock retract itself (KAN-9622): the host
+# side with fakes, then the real stepper.c/unlock_retract.c on a simulated
+# clock (needs the runner's host cc).
+start_test unlock_retract "Test the toolhead firmware unlock retract"
+$PYTHON test/unlock_retract/test_unlock_retract.py
+$PYTHON test/unlock_retract/test_tmc_reinit.py
+$PYTHON test/unlock_retract/test_fw_sim.py
+finish_test unlock_retract "Test the toolhead firmware unlock retract"
+
 # MUON: fan_modes command -> rpm -> duty mapping (ADR 0056).
 start_test fan_modes "Test fan_modes speed table mapping"
 $PYTHON test/fan_modes/test_fan_modes.py

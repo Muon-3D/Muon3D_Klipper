@@ -47,6 +47,9 @@ struct stepper {
     uint32_t position;
     struct move_queue_head mq;
     struct trsync_signal stop_signal;
+#if CONFIG_WANT_UNLOCK_RETRACT
+    struct stepper_inject *inject;
+#endif
     // gcc (pre v6) does better optimization when uint8_t are bitfields
     uint8_t flags : 8;
 };
@@ -55,14 +58,24 @@ enum { POSITION_BIAS=0x40000000 };
 
 enum {
     SF_LAST_DIR=1<<0, SF_NEXT_DIR=1<<1, SF_INVERT_STEP=1<<2, SF_NEED_RESET=1<<3,
-    SF_SINGLE_SCHED=1<<4, SF_OPTIMIZED_PATH=1<<5, SF_HAVE_ADD=1<<6
+    SF_SINGLE_SCHED=1<<4, SF_OPTIMIZED_PATH=1<<5, SF_HAVE_ADD=1<<6,
+    SF_INJECT=1<<7
 };
+
+static uint_fast8_t stepper_inject_next(struct stepper *s);
+static uint_fast8_t stepper_load(struct stepper *s, uint32_t move_interval
+                                 , uint_fast16_t move_count
+                                 , int_fast16_t move_add
+                                 , uint_fast8_t need_dir_change);
 
 // Setup a stepper for the next move in its queue
 static uint_fast8_t
 stepper_load_next(struct stepper *s)
 {
     if (move_queue_empty(&s->mq)) {
+        // A firmware-owned move (unlock_retract.c) runs from its own table
+        if (CONFIG_WANT_UNLOCK_RETRACT && unlikely(s->flags & SF_INJECT))
+            return stepper_inject_next(s);
         // There is no next move - the queue is empty
         s->count = 0;
         return SF_DONE;
@@ -76,7 +89,16 @@ stepper_load_next(struct stepper *s)
     int_fast16_t move_add = m->add;
     uint_fast8_t need_dir_change = m->flags & MF_DIR;
     move_free(m);
+    return stepper_load(s, move_interval, move_count, move_add
+                        , need_dir_change);
+}
 
+// Load a move's parameters into 'struct stepper'
+static uint_fast8_t
+stepper_load(struct stepper *s, uint32_t move_interval
+             , uint_fast16_t move_count, int_fast16_t move_add
+             , uint_fast8_t need_dir_change)
+{
     // Add all steps to s->position (stepper_get_position() can calc mid-move)
     s->position = (need_dir_change ? -s->position : s->position) + move_count;
 
@@ -216,6 +238,148 @@ stepper_event(struct timer *t)
     return stepper_event_full(t);
 }
 
+/****************************************************************
+ * Firmware-owned moves (used by unlock_retract.c)
+ ****************************************************************/
+
+// A firmware-owned ("injected") move runs on the stepper's own timer and
+// step code, from a table of segments, so nothing else drives the step
+// pin while it runs.  It starts only when the stepper is idle (no steps
+// running or queued).  Any host command that schedules this stepper
+// (queue_step, reset_step_clock) first ends the injected move at once.
+// Ending it restores the step clock, direction and position the host's
+// step stream is built on, so the host's next move is timed as if the
+// injected move had never run.
+
+static uint32_t stepper_get_position(struct stepper *s);
+
+#if CONFIG_WANT_UNLOCK_RETRACT
+
+// Steps the injected move has taken so far.  Caller must disable irqs.
+static uint32_t
+stepper_inject_taken(struct stepper *s)
+{
+    uint32_t remaining = (s->flags & SF_SINGLE_SCHED ? s->count
+                          : s->count / 2);
+    return s->position - remaining - s->inject->saved_position;
+}
+
+// Load the next segment of an injected move, or end it
+static uint_fast8_t
+stepper_inject_next(struct stepper *s)
+{
+    struct stepper_inject *si = s->inject;
+    if (si->pos >= si->nsegs) {
+        // Finished.  The restore waits for stepper_inject_end(), which
+        // keeps the direction change out of this step event.
+        si->steps_done = s->position - si->saved_position;
+        si->status = SI_DONE;
+        s->count = 0;
+        return SF_DONE;
+    }
+    const struct stepper_inject_seg *seg = &si->segs[si->pos++];
+    return stepper_load(s, seg->interval, seg->count, seg->add, 0);
+}
+
+// Stop an injected move (if still running) and restore the host's step
+// stream state.  Caller must disable irqs.
+static void
+stepper_inject_restore(struct stepper *s)
+{
+    struct stepper_inject *si = s->inject;
+    if (si->status == SI_RUNNING) {
+        sched_del_timer(&s->time);
+        si->steps_done = stepper_inject_taken(s);
+        si->status = SI_ABORTED;
+        s->count = 0;
+        if (!(s->flags & SF_SINGLE_SCHED))
+            // Must return step pin to "unstep" state
+            gpio_out_write(s->step_pin, s->flags & SF_INVERT_STEP);
+    }
+    gpio_out_write(s->dir_pin, !!(s->flags & SF_LAST_DIR));
+    s->position = si->saved_position;
+    s->next_step_time = si->saved_next_step_time;
+    s->time.waketime = si->saved_waketime;
+    s->flags &= ~SF_INJECT;
+}
+
+// A host command is about to schedule this stepper (irqs disabled)
+static void
+stepper_inject_yield(struct stepper *s)
+{
+    if (unlikely(s->flags & SF_INJECT))
+        stepper_inject_restore(s);
+}
+
+// The position the host knows of; an injected move is not part of it
+static uint32_t
+stepper_host_position(struct stepper *s)
+{
+    if (s->flags & SF_INJECT) {
+        uint32_t position = s->inject->saved_position;
+        return position & 0x80000000 ? -position : position;
+    }
+    return stepper_get_position(s);
+}
+
+// Start an injected move whose first segment counts from start_time.
+// Returns -1, doing nothing, if the stepper has steps running or queued.
+// Caller must disable irqs.
+int
+stepper_inject_start(struct stepper *s, struct stepper_inject *si
+                     , uint8_t dir, uint32_t start_time)
+{
+    if (s->count || !move_queue_empty(&s->mq) || s->flags & SF_INJECT
+        || !si->nsegs)
+        return -1;
+    si->saved_next_step_time = s->next_step_time;
+    si->saved_waketime = s->time.waketime;
+    si->saved_position = s->position;
+    si->steps_done = 0;
+    si->pos = 0;
+    si->status = SI_RUNNING;
+    s->inject = si;
+    s->flags |= SF_INJECT;
+    gpio_out_write(s->dir_pin, dir);
+    s->next_step_time = s->time.waketime = start_time;
+    stepper_inject_next(s);
+    sched_add_timer(&s->time);
+    return 0;
+}
+
+// End an injected move: stop it if it still runs, restore the host's
+// state.  Does nothing if 'si' is not this stepper's current injected
+// move (a host command or a shutdown already ended it).  Caller must
+// disable irqs.
+void
+stepper_inject_end(struct stepper *s, struct stepper_inject *si)
+{
+    if (s->flags & SF_INJECT && s->inject == si)
+        stepper_inject_restore(s);
+}
+
+#else // CONFIG_WANT_UNLOCK_RETRACT
+
+static uint_fast8_t
+stepper_inject_next(struct stepper *s)
+{
+    s->count = 0;
+    return SF_DONE;
+}
+
+static inline void
+stepper_inject_yield(struct stepper *s)
+{
+}
+
+static uint32_t
+stepper_host_position(struct stepper *s)
+{
+    return stepper_get_position(s);
+}
+
+#endif // CONFIG_WANT_UNLOCK_RETRACT
+
 void
 command_config_stepper(uint32_t *args)
 {
@@ -248,7 +412,7 @@ DECL_COMMAND(command_config_stepper, "config_stepper oid=%c step_pin=%c"
              " dir_pin=%c invert_step=%c step_pulse_ticks=%u");
 
 // Return the 'struct stepper' for a given stepper oid
-static struct stepper *
+struct stepper *
 stepper_oid_lookup(uint8_t oid)
 {
     return oid_lookup(oid, command_config_stepper);
@@ -268,6 +432,7 @@ command_queue_step(uint32_t *args)
     m->flags = 0;
 
     irq_disable();
+    stepper_inject_yield(s);
     uint8_t flags = s->flags;
     if (!!(flags & SF_LAST_DIR) != !!(flags & SF_NEXT_DIR)) {
         flags ^= SF_LAST_DIR;
@@ -308,6 +473,7 @@ command_reset_step_clock(uint32_t *args)
     struct stepper *s = stepper_oid_lookup(args[0]);
     uint32_t waketime = args[1];
     irq_disable();
+    stepper_inject_yield(s);
     if (s->count)
         shutdown("Can't reset time when stepper active");
     s->next_step_time = s->time.waketime = waketime;
@@ -339,7 +505,7 @@ command_stepper_get_position(uint32_t *args)
     uint8_t oid = args[0];
     struct stepper *s = stepper_oid_lookup(oid);
     irq_disable();
-    uint32_t position = stepper_get_position(s);
+    uint32_t position = stepper_host_position(s);
     irq_enable();
     sendf("stepper_position oid=%c pos=%i", oid, position - POSITION_BIAS);
 }
@@ -351,6 +517,14 @@ stepper_stop(struct trsync_signal *tss, uint8_t reason)
 {
     struct stepper *s = container_of(tss, struct stepper, stop_signal);
     sched_del_timer(&s->time);
+#if CONFIG_WANT_UNLOCK_RETRACT
+    if (s->flags & SF_INJECT) {
+        // The flags below drop SF_INJECT; tell its owner the move ended
+        struct stepper_inject *si = s->inject;
+        si->steps_done = stepper_inject_taken(s);
+        si->status = SI_ABORTED;
+    }
+#endif
     s->next_step_time = s->time.waketime = 0;
     s->position = -stepper_get_position(s);
     s->count = 0;

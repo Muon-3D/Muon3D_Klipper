@@ -504,6 +504,55 @@ class TMCCommandHelper:
                          self.stepper_name)
             self.printer.lookup_object('toolhead').wait_moves()
             self._handle_sync_mcu_pos(self.stepper)
+    # MUON (KAN-9622): unlock_retract enables the extruder in firmware,
+    # without _do_enable, so it calls this before every arm.  A toolhead
+    # hot-plug leaves the driver in reset (GSTAT reset/uv_cp, CHOPCONF
+    # toff=0, mres=0), and tmc.py only reprograms it at the next enable.
+    LOST_CONFIG_FLAGS = ("reset", "uv_cp", "register_reset", "vm_uvlo",
+                         "drv_err")
+    def _driver_lost_config(self):
+        gstat = self.fields.all_fields.get("GSTAT")
+        if gstat is not None:
+            mask = 0
+            for f in self.LOST_CONFIG_FLAGS:
+                mask |= gstat.get(f, 0)
+            val = self.mcu_tmc.get_register("GSTAT")
+            if val & mask:
+                return self.fields.pretty_format("GSTAT", val)
+        if (self.read_registers is not None
+                and "CHOPCONF" in self.read_registers):
+            val = self.mcu_tmc.get_register("CHOPCONF")
+            for f in ("toff", "mres"):
+                if (self.fields.get_field(f, val)
+                        != self.fields.get_field(f)):
+                    return "CHOPCONF %s=%d, configured %d" % (
+                        f, self.fields.get_field(f, val),
+                        self.fields.get_field(f))
+        return None
+    def ensure_initialized(self):
+        """Reprogram the driver if it lost its registers.  Returns what it
+        found (None if nothing was wrong); raises command_error if the
+        driver cannot be read or still reports a reset afterwards."""
+        with self.enable_mutex:
+            lost = self._driver_lost_config()
+            if lost is None:
+                return None
+            logging.info("TMC '%s' lost its configuration (%s);"
+                         " re-initializing", self.stepper_name, lost)
+            self._init_registers()
+            was_checking = self.echeck_helper.check_timer is not None
+            self.echeck_helper.start_checks()   # clears GSTAT
+            enable_line = self.stepper_enable.lookup_enable(
+                self.stepper_name)
+            if not was_checking and not enable_line.is_motor_enabled():
+                self.echeck_helper.stop_checks()
+            self.mcu_phase_offset = None
+            still = self._driver_lost_config()
+            if still is not None:
+                raise self.printer.command_error(
+                    "TMC '%s' still reports %s after re-init"
+                    % (self.stepper_name, still))
+            return lost
     def _do_disable(self, print_time):
         if self.toff is not None:
             val = self.fields.set_field("toff", 0)

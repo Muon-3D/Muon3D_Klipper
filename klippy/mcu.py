@@ -491,6 +491,12 @@ class MCU_digital_out:
     def setup_start_value(self, start_value, shutdown_value):
         self._start_value = (not not start_value) ^ self._invert
         self._shutdown_value = (not not shutdown_value) ^ self._invert
+    # MUON (KAN-9622): unlock_retract drives the extruder enable pin in
+    # firmware, by this pin's oid; the oid is set by _build_config
+    def get_oid(self):
+        return self._oid
+    def get_invert(self):
+        return self._invert
     def _build_config(self):
         # Reconnect-safe: any MCU reboot invalidates prior scheduled clocks.
         self._last_clock = 0

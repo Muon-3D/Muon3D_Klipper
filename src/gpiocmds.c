@@ -9,6 +9,7 @@
 #include "board/irq.h" // irq_disable
 #include "board/misc.h" // timer_is_before
 #include "command.h" // DECL_COMMAND
+#include "gpiocmds.h" // digital_out_override
 #include "sched.h" // sched_add_timer
 
 struct digital_out_s {
@@ -206,6 +207,30 @@ digital_out_shutdown(void)
     }
 }
 DECL_SHUTDOWN(digital_out_shutdown);
+
+// Check that an oid is a digital_out (shuts down if not)
+void
+digital_out_check_oid(uint8_t oid)
+{
+    oid_lookup(oid, command_config_digital_out);
+}
+
+// Drive a digital_out pin outside its schedule (unlock_retract.c).  The
+// schedule and the pin's own state are left as they are, and
+// digital_out_restore() writes that state back.  Caller must disable irqs.
+void
+digital_out_override(uint8_t oid, uint8_t value)
+{
+    struct digital_out_s *d = oid_lookup(oid, command_config_digital_out);
+    gpio_out_write(d->pin, value);
+}
+
+void
+digital_out_restore(uint8_t oid)
+{
+    struct digital_out_s *d = oid_lookup(oid, command_config_digital_out);
+    gpio_out_write(d->pin, d->flags & DF_ON);
+}
 
 void
 command_set_digital_out(uint32_t *args)
