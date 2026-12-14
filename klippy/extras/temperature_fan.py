@@ -41,15 +41,37 @@ class TemperatureFan:
         self.control = algo(self, config)
         self.next_speed_time = 0.
         self.last_speed_value = 0.
+        # MUON: full_speed_heater names a heater (the M1 heatsink fan names
+        # the extruder). While that heater has a target above 0, the fan runs
+        # at its configured max_speed whatever the curve or a parked target
+        # says; at target 0 the control takes over again, so a hot heatsink
+        # still cools down after the heater is turned off.
+        self.full_speed_heater_name = config.get('full_speed_heater', None)
+        self.full_speed_heater = None
+        if self.full_speed_heater_name:
+            self.printer.register_event_handler(
+                'klippy:connect', self._lookup_full_speed_heater)
         gcode = self.printer.lookup_object('gcode')
         gcode.register_mux_command(
             "SET_TEMPERATURE_FAN_TARGET", "TEMPERATURE_FAN", self.name,
             self.cmd_SET_TEMPERATURE_FAN_TARGET,
             desc=self.cmd_SET_TEMPERATURE_FAN_TARGET_help)
 
+    def _lookup_full_speed_heater(self):
+        pheaters = self.printer.lookup_object('heaters')
+        self.full_speed_heater = pheaters.lookup_heater(
+            self.full_speed_heater_name)
+    def _heater_heating(self):
+        heater = getattr(self, 'full_speed_heater', None)
+        if heater is None:
+            return False
+        return heater.target_temp > 0.
     def set_tf_speed(self, read_time, value):
         value = float(value)
-        if value <= 0.:
+        heating = self._heater_heating()
+        if heating:
+            value = self.max_speed_conf
+        elif value <= 0.:
             value = 0.
             # MUON (KAN-7031): a MIN_SPEED raised above the configured one
             # (PRINT_START's toolhead heatsink floor) holds even when the
@@ -60,7 +82,7 @@ class TemperatureFan:
                 value = self.min_speed
         elif value < self.min_speed:
             value = self.min_speed
-        if self.target_temp <= 0.:
+        if self.target_temp <= 0. and not heating:
             value = 0.
         if ((read_time < self.next_speed_time or not self.last_speed_value)
                 and abs(value - self.last_speed_value) < 0.05):

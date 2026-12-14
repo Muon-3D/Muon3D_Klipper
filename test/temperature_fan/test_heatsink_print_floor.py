@@ -89,6 +89,57 @@ class SpeedFloor(unittest.TestCase):
         self.assertEqual(tf.fan.speeds, [0.2])
 
 
+class FakeHeater:
+    def __init__(self, target=0.):
+        self.target_temp = target
+
+
+class FullSpeedHeater(unittest.TestCase):
+    """full_speed_heater: 100% while the hot end has a target above 0."""
+
+    def test_heating_runs_full_where_curve_is_zero(self):
+        tf = make_tf()
+        tf.full_speed_heater = FakeHeater(215.)
+        tf.set_tf_speed(1., 0.)
+        self.assertEqual(tf.fan.speeds, [1.])
+
+    def test_heating_lifts_partial_curve(self):
+        tf = make_tf()
+        tf.full_speed_heater = FakeHeater(135.)
+        tf.set_tf_speed(1., 0.3)
+        self.assertEqual(tf.fan.speeds, [1.])
+
+    def test_heating_overrides_a_parked_fan(self):
+        tf = make_tf(target=0.)
+        tf.full_speed_heater = FakeHeater(215.)
+        tf.set_tf_speed(1., 0.)
+        self.assertEqual(tf.fan.speeds, [1.])
+
+    def test_heater_off_returns_to_curve(self):
+        tf = make_tf()
+        h = tf.full_speed_heater = FakeHeater(215.)
+        tf.set_tf_speed(1., 0.)
+        h.target_temp = 0.
+        tf.set_tf_speed(2., 0.3)
+        tf.set_tf_speed(10., 0.)
+        self.assertEqual(tf.fan.speeds, [1., 0.3, 0.])
+
+    def test_no_heater_named_is_upstream(self):
+        tf = make_tf()
+        tf.full_speed_heater = None
+        tf.set_tf_speed(1., 0.)
+        self.assertEqual(tf.last_speed_value, 0.)
+
+    def test_m1_configs_name_the_extruder(self):
+        for board in ('M1', 'M1-B0'):
+            cfg = configparser.ConfigParser(strict=False,
+                                            inline_comment_prefixes=('#',))
+            cfg.read(os.path.join(ROOT, 'core', board, 'core.cfg'))
+            self.assertEqual(
+                cfg.get('temperature_fan toolhead_heatsink',
+                        'full_speed_heater'), 'extruder', board)
+
+
 def macro_gcode(section, path=PRINT_CFG, header='[gcode_macro %s]'):
     with open(path) as f:
         lines = f.read().splitlines()
