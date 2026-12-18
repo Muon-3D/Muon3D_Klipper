@@ -76,6 +76,22 @@ serial:
 #   to this many seconds. The wait resets to reconnect_interval when the
 #   port disappears, on a disconnect, and on a successful connect. Set
 #   to 0 to disable the back-off.
+#hotplug_flash_command:
+#   if is_non_critical == true, a command to run when a reconnect fails
+#   with the board attached, so that a board plugged in after boot with
+#   blank or out-of-date firmware is brought up to date (MUON, KAN-11959).
+#   It must verify the board, write it only when the firmware differs,
+#   and print a line "klipper-mcu-flash-result: ... toolhead=<result>",
+#   where <result> is absent, current, flashed or a failure. "absent"
+#   keeps the check armed; any other result disarms it until the next
+#   disconnect, so it runs at most once per plug-in. It never runs while
+#   print_stats is printing or paused. A command that cannot be started is
+#   logged once and then ignored. Its progress is reported in the mcu
+#   object's status as firmware_sync {state, message}. The default is no
+#   command. MuonOS uses
+#   /usr/libexec/muon3d/klipper-mcu-flash --toolhead-hotplug
+#hotplug_flash_timeout: 300
+#   upper bound in seconds on one hotplug_flash_command run.
 ```
 
 ### [mcu my_extra_mcu]
