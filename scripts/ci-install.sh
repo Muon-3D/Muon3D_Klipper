@@ -81,6 +81,10 @@ virtualenv -p "$(command -v python3)" ${BUILD_DIR}/python-env
 # setuptools, whose install_lib asks for the Debian-only install_layout
 # option, so the legacy setup.py builds (cffi, markupsafe, python-can) fail.
 # Replace it with PyPI's, the version requirements already pin for 3.12+.
-${BUILD_DIR}/python-env/bin/pip install "setuptools==78.1.1" wheel
+# --force-reinstall: the patched copy has the same version number, so a plain
+# install sees "already satisfied" and keeps it (GitHub's runners, 2026-12-21).
+${BUILD_DIR}/python-env/bin/pip install --force-reinstall --no-deps \
+    "setuptools==78.1.1"
+${BUILD_DIR}/python-env/bin/pip install wheel
 ${BUILD_DIR}/python-env/bin/pip install -r ${MAIN_DIR}/scripts/klippy-requirements.txt
 ${BUILD_DIR}/python-env/bin/pip install -r ${MAIN_DIR}/scripts/tests-requirements.txt
