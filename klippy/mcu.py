@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import re, shlex, subprocess, tempfile
-import sys, os, zlib, logging, math
+import sys, os, signal, zlib, logging, math
 import serialhdl, msgproto, pins, chelper, clocksync
 
 class error(Exception):
@@ -30,6 +30,27 @@ SWDIO_OPENOCD_TIMEOUT = 10.
 # write 180 + a resume after a failed write 20).
 HOTPLUG_FLASH_TIMEOUT = 300.
 
+def _kill_process_group(proc, grace=5.):
+    """Stop proc's whole process group: SIGTERM, then SIGKILL after grace.
+
+    Also runs after a normal exit, for a child the command left behind.
+    The wait blocks, which is acceptable only because this runs on a
+    timeout or while klippy leaves, never on the normal path.
+    """
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
+
 def run_reactor_process(reactor, cmd, timeout):
     """Run cmd to completion through the reactor, never blocking it.
 
@@ -37,13 +58,18 @@ def run_reactor_process(reactor, cmd, timeout):
     timeout seconds and OSError when cmd cannot be started. The process is
     killed on a timeout, and when klippy leaves while this greenlet waits, so
     it never outlives the wait holding the SWD adapter.
+
+    cmd runs in a session of its own and the whole process group is
+    signalled. A flasher is a shell script whose openocd is a grandchild:
+    killing only the shell would leave openocd writing the board while a
+    restarted klippy drives the same pins.
     """
     # Output goes to a temporary file, not a pipe: nothing reads a pipe
     # while the process runs, so a full one would block the process and look
     # like the timeout below.
     with tempfile.TemporaryFile(mode='w+') as out:
         proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT,
-                                text=True)
+                                text=True, start_new_session=True)
         try:
             deadline = reactor.monotonic() + timeout
             while proc.poll() is None:
@@ -51,9 +77,7 @@ def run_reactor_process(reactor, cmd, timeout):
                     raise subprocess.TimeoutExpired(cmd, timeout)
                 reactor.pause(reactor.monotonic() + 0.010)
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+            _kill_process_group(proc)
         out.seek(0)
         output = out.read()
     return proc.returncode, output

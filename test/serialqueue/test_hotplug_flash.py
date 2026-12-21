@@ -191,6 +191,31 @@ def test_a_hung_command_times_out_as_a_failure():
         assert h.get_status() == {'state': 'failed', 'message': 'timed out'}
 
 
+def test_a_timeout_kills_the_flashers_children_too():
+    # The real flasher is a shell script and openocd is its child. Killing
+    # only the shell would leave openocd writing the board.
+    with tempfile.TemporaryDirectory() as d:
+        pidfile = os.path.join(d, 'child.pid')
+        path = os.path.join(d, 'flasher')
+        with open(path, 'w') as f:
+            f.write("#!/bin/sh\nsleep 30 &\necho $! > '%s'\nwait\n"
+                    % (pidfile,))
+        os.chmod(path, 0o755)
+        h = make_flash([path], timeout=0.5)
+        assert h.check() is False
+        with open(pidfile) as f:
+            child = int(f.read())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(child, 9)
+            raise AssertionError("the flasher's child outlived the timeout")
+
+
 # --- the reconnect loop ----------------------------------------------------
 
 class FakeFlash:
@@ -268,6 +293,7 @@ def main():
     test_never_during_a_print()
     test_a_missing_command_is_disabled()
     test_a_hung_command_times_out_as_a_failure()
+    test_a_timeout_kills_the_flashers_children_too()
     test_reconnect_retries_at_once_after_a_write()
     test_reconnect_without_a_write_keeps_the_backoff()
     test_a_shut_down_mcu_is_reset_not_flashed()
