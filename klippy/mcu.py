@@ -3,8 +3,8 @@
 # Copyright (C) 2016-2025  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import subprocess, tempfile
-import sys, os, zlib, logging, math
+import re, shlex, subprocess, tempfile
+import sys, os, signal, zlib, logging, math
 import serialhdl, msgproto, pins, chelper, clocksync
 
 class error(Exception):
@@ -25,6 +25,62 @@ MAX_SCHEDULE_TICKS = (1<<31) - 1
 MAX_NOMINAL_DURATION = 3.0
 # Upper bound on one openocd reset run for restart_method: swdio
 SWDIO_OPENOCD_TIMEOUT = 10.
+# MUON (KAN-11959): upper bound on one hotplug_flash_command run. The MuonOS
+# flasher's own worst case for one board is 280 s (probe 20 + verify 60 +
+# write 180 + a resume after a failed write 20).
+HOTPLUG_FLASH_TIMEOUT = 300.
+
+def _kill_process_group(proc, grace=5.):
+    """Stop proc's whole process group: SIGTERM, then SIGKILL after grace.
+
+    Also runs after a normal exit, for a child the command left behind.
+    The wait blocks, which is acceptable only because this runs on a
+    timeout or while klippy leaves, never on the normal path.
+    """
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
+
+def run_reactor_process(reactor, cmd, timeout):
+    """Run cmd to completion through the reactor, never blocking it.
+
+    Returns (returncode, output). Raises subprocess.TimeoutExpired after
+    timeout seconds and OSError when cmd cannot be started. The process is
+    killed on a timeout, and when klippy leaves while this greenlet waits, so
+    it never outlives the wait holding the SWD adapter.
+
+    cmd runs in a session of its own and the whole process group is
+    signalled. A flasher is a shell script whose openocd is a grandchild:
+    killing only the shell would leave openocd writing the board while a
+    restarted klippy drives the same pins.
+    """
+    # Output goes to a temporary file, not a pipe: nothing reads a pipe
+    # while the process runs, so a full one would block the process and look
+    # like the timeout below.
+    with tempfile.TemporaryFile(mode='w+') as out:
+        proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT,
+                                text=True, start_new_session=True)
+        try:
+            deadline = reactor.monotonic() + timeout
+            while proc.poll() is None:
+                if reactor.monotonic() > deadline:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                reactor.pause(reactor.monotonic() + 0.010)
+        finally:
+            _kill_process_group(proc)
+        out.seek(0)
+        output = out.read()
+    return proc.returncode, output
 
 ######################################################################
 # Command transmit helper classes
@@ -818,31 +874,12 @@ class MCURestartHelper:
         # close". The non-critical reconnect loop runs this every 2-30 s for
         # as long as the toolhead is unplugged, including during the park
         # move that TOOLHEAD_DISCONNECT starts.
-        # Output goes to a temporary file, not a pipe: nothing reads a pipe
-        # while the process runs, so a full one would block openocd and look
-        # like the timeout below.
-        with tempfile.TemporaryFile(mode='w+') as out:
-            proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT,
-                                    text=True)
-            try:
-                deadline = self._reactor.monotonic() + SWDIO_OPENOCD_TIMEOUT
-                while proc.poll() is None:
-                    if self._reactor.monotonic() > deadline:
-                        raise subprocess.TimeoutExpired(
-                            cmd, SWDIO_OPENOCD_TIMEOUT)
-                    self._reactor.pause(self._reactor.monotonic() + 0.010)
-            finally:
-                # A timeout, or klippy leaving while this greenlet waits,
-                # must not leave openocd holding the SWD adapter.
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait()
-            out.seek(0)
-            output = out.read()
+        returncode, output = run_reactor_process(
+            self._reactor, cmd, SWDIO_OPENOCD_TIMEOUT)
         if output:
             logging.info("openocd output: %s", output.strip())
-        if proc.returncode:
-            raise subprocess.CalledProcessError(proc.returncode, cmd, output)
+        if returncode:
+            raise subprocess.CalledProcessError(returncode, cmd, output)
     def reset_shutdown_mcu(self):
         # MUON: for the non-critical reconnect (see shutdown_error). The
         # "reset" command is accepted in shutdown and needs no openocd; use
@@ -872,6 +909,110 @@ class MCURestartHelper:
             self._restart_arduino()
     def _firmware_restart_bridge(self):
         self._firmware_restart(True)
+
+# MUON (KAN-11959): bring a hot-plugged non-critical MCU's firmware up to
+# date. The MuonOS boot flasher (klipper-mcu-flash.service) writes each RP2040
+# that is attached at boot. A toolhead plugged in later -- on a first
+# provisioning the user is told to plug the umbilical in after power-on -- was
+# never written, and a blank or out-of-date board then failed every reconnect
+# until the next boot. When the reconnect loop cannot connect, this runs the
+# configured command (in MuonOS, `klipper-mcu-flash --toolhead-hotplug`). The
+# command verifies the board over SWD and writes it only when the verify
+# proves the firmware differs, under the flasher's own write-attempt cap.
+#
+# Once per plug-in. A board that is current, or that could not be brought up
+# to date, is not checked again until it is unplugged and a board is plugged
+# in: a toolhead that fails to connect for another reason (a UART fault) must
+# not be verified on every reconnect tick. A board that does not answer SWD at
+# all keeps the check armed, because that is an unplugged toolhead and the
+# next one plugged in must be checked.
+#
+# Never during a print: print_stats "printing" or "paused" leaves the check
+# armed for a later tick.
+#
+# Heater safety: the command runs only while klippy is not connected to the
+# board, so klippy has not commanded its heater on. The verify reads flash
+# without halting the core; only a proven mismatch halts it to write.
+HOTPLUG_RESULT_RE = re.compile(r"klipper-mcu-flash-result:.*\btoolhead=(\S+)")
+
+class MCUHotplugFlash:
+    def __init__(self, config, mcu):
+        self._printer = config.get_printer()
+        self._reactor = self._printer.get_reactor()
+        self._name = mcu.get_name()
+        cmd = config.get('hotplug_flash_command', None)
+        self._cmd = shlex.split(cmd) if cmd else None
+        self._timeout = config.getfloat('hotplug_flash_timeout',
+                                        HOTPLUG_FLASH_TIMEOUT, above=0.)
+        self._armed = True
+        self._state = 'idle'
+        self._message = ''
+    def is_enabled(self):
+        return self._cmd is not None
+    def rearm(self):
+        self._armed = True
+    def get_status(self):
+        return {'state': self._state, 'message': self._message}
+    def _print_active(self):
+        print_stats = self._printer.lookup_object('print_stats', None)
+        if print_stats is None:
+            return False
+        status = print_stats.get_status(self._reactor.monotonic())
+        return status.get('state') in ('printing', 'paused')
+    def _respond(self, msg):
+        gcode = self._printer.lookup_object('gcode', None)
+        if gcode is None:
+            return
+        try:
+            gcode.respond_info(msg)
+        except Exception:
+            logging.exception("MCU '%s' firmware message failed", self._name)
+    def _set(self, state, message):
+        self._state = state
+        self._message = message
+    def check(self):
+        """Settle the board's firmware. True when it was just written."""
+        if self._cmd is None or not self._armed or self._print_active():
+            return False
+        self._set('checking', '')
+        try:
+            returncode, output = run_reactor_process(
+                self._reactor, self._cmd, self._timeout)
+        except OSError as e:
+            # Not this image (a developer setup without the flasher): say so
+            # once and stop asking.
+            logging.info("MCU '%s' hotplug_flash_command unavailable (%s);"
+                         " disabling it", self._name, e)
+            self._cmd = None
+            self._set('unavailable', str(e))
+            return False
+        except subprocess.TimeoutExpired:
+            returncode, output = None, ""
+        match = HOTPLUG_RESULT_RE.search(output or "")
+        result = match.group(1) if match else None
+        if result == 'absent' and returncode == 0:
+            # Not on SWD, so unplugged. Stay armed for the next board.
+            self._set('idle', '')
+            return False
+        self._armed = False
+        logging.info("MCU '%s' hotplug firmware check: %s (rc=%s)\n%s",
+                     self._name, result, returncode, (output or "").strip())
+        if result == 'current' and returncode == 0:
+            self._set('current', '')
+            logging.info("MCU '%s' already holds the staged firmware; the"
+                         " connect fails for another reason", self._name)
+            return False
+        if result == 'flashed' and returncode == 0:
+            self._set('flashed', '')
+            self._respond("MCU '%s' firmware updated" % (self._name,))
+            return True
+        reason = result or ("timed out" if returncode is None
+                            else "exit status %s" % (returncode,))
+        self._set('failed', reason)
+        self._respond("MCU '%s' firmware could not be updated (%s). Restart"
+                      " the printer with the board plugged in."
+                      % (self._name, reason))
+        return False
 
 # Low-level mcu connection management helper
 class MCUConnectHelper:
@@ -934,6 +1075,16 @@ class MCUConnectHelper:
         )
         self.non_crit_connect_macro = config.get('connect_macro', None)
         self.non_crit_disconnect_macro = config.get('disconnect_macro', None)
+        self._hotplug_flash = None
+        if self.is_non_critical:
+            self._hotplug_flash = MCUHotplugFlash(config, mcu)
+        else:
+            # A required MCU never reconnects, so the options do nothing,
+            # but a config that names them (core.cfg under a variant that
+            # makes the toolhead required) must still load.
+            config.get('hotplug_flash_command', None)
+            config.getfloat('hotplug_flash_timeout', HOTPLUG_FLASH_TIMEOUT,
+                            above=0.)
         self._mcu.is_non_critical = self.is_non_critical
         self._mcu.non_critical_disconnected = False
         self._mcu._connecting = False
@@ -1061,6 +1212,10 @@ class MCUConnectHelper:
             note_offline()
         self._reconnect_delay = self.reconnect_interval
         self._reconnect_since = self._reactor.monotonic()
+        # KAN-11959: the next board plugged in is checked afresh.
+        hotplug_flash = getattr(self, "_hotplug_flash", None)
+        if hotplug_flash is not None:
+            hotplug_flash.rearm()
         # The mcu's steppersync points at the serialqueue that
         # disconnect() below frees: detach it first, or the next step flush
         # (any print with extruder moves queued) writes into freed memory
@@ -1146,6 +1301,14 @@ class MCUConnectHelper:
                                       " shutdown failed", self._name)
                 # The usual back-off: a toolhead that shuts down again on
                 # every config must not be reset every interval for ever.
+            else:
+                # KAN-11959: a blank or out-of-date board never connects.
+                hotplug_flash = getattr(self, "_hotplug_flash", None)
+                if hotplug_flash is not None and hotplug_flash.check():
+                    # Written and resumed: reconnect now, not after the
+                    # back-off. The write took time, so eventtime is stale.
+                    self._reconnect_delay = self.reconnect_interval
+                    return self._reactor.monotonic() + 0.5
             return eventtime + self._next_reconnect_delay()
         finally:
             self._mcu._connecting = False
@@ -1657,6 +1820,9 @@ class MCU:
     def get_status(self, eventtime=None):
         status = self._stats_helper.get_status(eventtime)
         status['non_critical_disconnected'] = self.non_critical_disconnected
+        hotplug_flash = getattr(self._conn_helper, "_hotplug_flash", None)
+        if hotplug_flash is not None and hotplug_flash.is_enabled():
+            status['firmware_sync'] = hotplug_flash.get_status()
         return status
     def stats(self, eventtime):
         return self._stats_helper.stats(eventtime)
