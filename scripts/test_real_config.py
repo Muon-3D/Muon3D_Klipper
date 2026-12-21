@@ -57,7 +57,9 @@ STUBS = {
 }
 # Absolute paths klippy never opens in batch mode (no serial port). An
 # openocd_config under /opt/klipper must still exist in this repo.
-UNUSED_IN_BATCH = ('serial',)
+# hotplug_flash_command (KAN-11959) is a MuonOS program that klippy runs
+# only when a connected MCU fails to reconnect, which batch mode never does.
+UNUSED_IN_BATCH = ('serial', 'hotplug_flash_command')
 REPO_MOUNT = '/opt/klipper/'
 
 # One harmless read-only command, no motion, no heat. Batch mode only
