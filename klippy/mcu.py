@@ -1054,6 +1054,13 @@ class MCUConnectHelper:
         self._hotplug_flash = None
         if self.is_non_critical:
             self._hotplug_flash = MCUHotplugFlash(config, mcu)
+        else:
+            # A required MCU never reconnects, so the options do nothing,
+            # but a config that names them (core.cfg under a variant that
+            # makes the toolhead required) must still load.
+            config.get('hotplug_flash_command', None)
+            config.getfloat('hotplug_flash_timeout', HOTPLUG_FLASH_TIMEOUT,
+                            above=0.)
         self._mcu.is_non_critical = self.is_non_critical
         self._mcu.non_critical_disconnected = False
         self._mcu._connecting = False
