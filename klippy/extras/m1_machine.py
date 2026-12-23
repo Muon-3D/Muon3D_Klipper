@@ -133,10 +133,10 @@ WAITING_COMMANDS = frozenset((
     'GET_POSITION', 'QUERY_ENDSTOPS', 'QUERY_PROBE', 'QUERY_FILAMENT_SENSOR',
     'MACHINE_STATUS', 'Z_POWER_STATUS', 'SET_DISPLAY_TEXT', 'RESPOND',
     'BED_PROMPT_CLOSE', 'TURN_OFF_HEATERS', 'SET_LED'))
-# With the parameter that must be 0 (left out is 0)
-HEATER_OFF_COMMANDS = {
+# With the parameter that must be 0 (left out is 0, except for M106)
+OFF_COMMANDS = {
     'M104': 'S', 'M109': 'S', 'M140': 'S', 'M190': 'S', 'M141': 'S',
-    'M191': 'S', 'SET_HEATER_TEMPERATURE': 'TARGET'}
+    'M191': 'S', 'M106': 'S', 'SET_HEATER_TEMPERATURE': 'TARGET'}
 
 # The macro the start gate runs to grab filament inserted while it waits.
 GATE_GRAB_MACRO = '_GATE_FILAMENT_GRAB'
@@ -300,9 +300,12 @@ def needs_person(miss, c):
 def runs_while_waiting(name, params):
     """Whether a client's command, as Klipper parsed it, may run while a
     print start waits."""
-    if name in HEATER_OFF_COMMANDS:
+    if name == 'M106' and 'S' not in params:
+        # Full speed. With S0 it is the common spelling of M107.
+        return False
+    if name in OFF_COMMANDS:
         try:
-            return float(params.get(HEATER_OFF_COMMANDS[name], 0.)) == 0.
+            return float(params.get(OFF_COMMANDS[name], 0.)) == 0.
         except ValueError:
             return False
     return name in WAITING_COMMANDS or name.startswith('LED_')
@@ -901,6 +904,10 @@ class M1Machine:
                 if check_abort is not None:
                     # Before the yes is looked at: a cancel wins
                     check_abort()
+                if self.v_sd is not None and self.v_sd.is_cancel_pending():
+                    # Held back while a macro that is not abortable called
+                    # PRINT_START. Nothing has begun yet, so it can end here.
+                    raise self.gcode.abort_error("Print cancelled")
                 if in_job and self.ps_state(eventtime) not in (
                         'printing', 'paused'):
                     # Without KAN-382's abort, a cancel ends the job under

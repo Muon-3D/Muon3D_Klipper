@@ -1091,7 +1091,8 @@ class TestWhatRunsWhileWaiting(unittest.TestCase):
                 ('SET_HEATER_TEMPERATURE', {'HEATER': 'extruder'}),
                 ('SET_HEATER_TEMPERATURE', {'HEATER': 'extruder',
                                             'TARGET': '0'}),
-                ('M107', {}), ('SET_LED', {'LED': 'a'}),
+                ('M107', {}), ('M106', {'S': '0'}), ('M106', {'S': '0.0'}),
+                ('SET_LED', {'LED': 'a'}),
                 ('LED_MODE', {'MODE': 'off'}), ('M105', {}), ('M114', {}),
                 ('STATUS', {}), ('M117', {}), ('RESPOND', {})):
             self.assertTrue(runs(name, params), (name, params))
@@ -1101,6 +1102,8 @@ class TestWhatRunsWhileWaiting(unittest.TestCase):
                 ('SET_HEATER_TEMPERATURE', {'TARGET': '1'}), ('G28', {}),
                 ('G1', {'X': '1'}), ('LOAD_FILAMENT', {}), ('RESUME', {}),
                 ('PAUSE', {}), ('SDCARD_PRINT_FILE', {}), ('M106', {}),
+                ('M106', {'S': '255'}), ('M106', {'S': '10'}),
+                ('M106', {'S': ''}),
                 ('SAVE_CONFIG', {}), ('MACHINE_WAIT_READY', {})):
             self.assertFalse(runs(name, params), (name, params))
 

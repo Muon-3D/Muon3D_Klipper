@@ -24,6 +24,8 @@ class CommandAbort(CommandError):
 START_LOCK_TIME = 5.
 START_COMMANDS = frozenset((
     'SDCARD_PRINT_FILE', 'M24', 'PRINT_START', 'RESUME', '_BED_RESUME_NOW'))
+# CANCEL_AND_CLOSE is the cancel button of the M1's "Homing blocked" prompt
+CANCEL_COMMANDS = frozenset(('CANCEL_PRINT', 'CANCEL_AND_CLOSE'))
 RESTART_COMMANDS = frozenset(('RESTART', 'FIRMWARE_RESTART'))
 PAUSE_COMMANDS = frozenset(('PAUSE', ''))
 START_BUSY_MSG = ("The printer is busy, so this was not started. Try again"
@@ -368,8 +370,8 @@ class GCodeDispatch:
             self.gcode_handlers.get('M112', self.cmd_M112)(
                 self.create_gcode_command('M112', 'M112', {}))
             return
-        stops = ('CANCEL_PRINT' in names or (self.client_hold is not None
-                                             and names & RESTART_COMMANDS))
+        stops = names & CANCEL_COMMANDS or (self.client_hold is not None
+                                            and names & RESTART_COMMANDS)
         if stops:
             self._stop_running_line()
         elif self.client_hold is not None:
@@ -400,6 +402,24 @@ class GCodeDispatch:
         self.client_hold = None if allow is None else (allow, msg)
         if allow is not None:
             self.client_hold_count += 1
+    def run_pty_commands(self, commands):
+        # The pseudo-terminal answers each line and has no script to refuse.
+        # As before, except during a client hold and after one.
+        holds = self.client_hold_count
+        if self.client_hold is None:
+            with self.mutex:
+                if self.client_hold_count == holds:
+                    self._process_commands(commands, origin='pty')
+                    return
+            self._respond_error(HOLD_DROPPED_MSG)
+            return
+        for line in commands:
+            try:
+                self.run_client_script(line, 'pty')
+            except CommandAbort as e:
+                self.respond_info(str(e))
+            except self.error as e:
+                self._respond_error(str(e))
     def run_client_request(self, script, starts=False, start_by=None):
         # A client request with an endpoint of its own (pause, resume)
         if self.client_hold is not None:
@@ -691,8 +711,7 @@ class GCodeIO:
         self.is_processing_data = True
         while pending_commands:
             self.pending_commands = []
-            with self.gcode_mutex:
-                self.gcode._process_commands(pending_commands, origin='pty')
+            self.gcode.run_pty_commands(pending_commands)
             pending_commands = self.pending_commands
         self.is_processing_data = False
         if self.fd_handle is None:

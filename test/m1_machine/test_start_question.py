@@ -288,6 +288,52 @@ class StartQuestion(unittest.TestCase):
     def test_cancel_sent_as_gcode(self):
         self.cancelled('confirm', lambda rig: rig.script('CANCEL_PRINT'))
 
+    def test_the_cancel_button_of_the_homing_prompt(self):
+        def cancel(rig):
+            rig._macro('CANCEL_AND_CLOSE', {'gcode': 'CANCEL_PRINT'})
+            return rig.script('CANCEL_AND_CLOSE')
+        self.cancelled('confirm', cancel)
+
+    def test_cancel_when_a_start_macro_of_its_own_calls_print_start(self):
+        # Not abortable, so the cancel's abort does not reach the gate
+        def scenario(rig):
+            rig._macro('MY_START', {'gcode': 'PRINT_START\nSTEP NAME=mine'})
+            rig.plate(False)
+            rig.start(lines=('MY_START', 'STEP NAME=body'))
+            assert rig.wait_until(lambda: rig.gate() is not None)
+            rig.r = rig.request('pause_resume/cancel')
+            rig.answered(rig.r)
+            rig.ended()
+        rig = self.play(scenario)
+        self.assertLess(rig.r.took, 1.)
+        self.assertEqual(rig.state(), 'cancelled')
+        self.assertNotIn('step:mine', rig.names())
+        self.assertStill(rig)
+
+    def test_the_pseudo_terminal_does_not_queue_either(self):
+        def scenario(rig):
+            rig.reactor.register_callback(lambda e: rig.gcode.run_pty_commands(
+                ['G28 T0.8', 'STEP NAME=terminal']))
+            rig.wait(0.1)
+            rig.before = list(rig.moves)
+            assert rig.wait_until(lambda: not rig.gcode.get_mutex().test())
+            rig.ran = 'step:terminal' in rig.names()
+            del rig.moves[:]
+            rig.start_without_plate()
+            rig.gcode.run_pty_commands(['G28', 'M105', 'M104 S200'])
+            rig.meanwhile = rig.names()
+            rig.gcode.run_pty_commands(['CANCEL_PRINT'])
+            rig.ended()
+        rig = self.play(scenario)
+        # As always while nothing waits
+        self.assertEqual(rig.before, ['G28'])
+        self.assertTrue(rig.ran)
+        self.assertIn('M105', rig.meanwhile)
+        self.assertEqual(
+            len([o for o in rig.errors() if 'waiting to start' in o]), 2)
+        self.assertEqual(rig.state(), 'cancelled')
+        self.assertStill(rig)
+
     def test_yes_and_cancel_at_the_same_moment(self):
         for order in ('yes first', 'cancel first'):
             with self.subTest(order=order):
