@@ -364,7 +364,8 @@ class GCodeDispatch:
         names = set(self._split_command(line.split(';', 1)[0].strip())[0]
                     for line in lines)
         if 'M112' in names:
-            self.cmd_M112(None)
+            self.gcode_handlers.get('M112', self.cmd_M112)(
+                self.create_gcode_command('M112', 'M112', {}))
             return
         stops = ('CANCEL_PRINT' in names or (self.client_hold is not None
                                              and names & RESTART_COMMANDS))
