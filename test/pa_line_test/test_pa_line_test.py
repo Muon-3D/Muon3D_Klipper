@@ -21,12 +21,14 @@ sample) whose printed PA is known, and with a synthetic first-order hot end:
 
     python3 test/pa_line_test/test_pa_line_test.py
 """
+import contextlib
 import gzip
 import json
 import logging
 import math
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -549,7 +551,7 @@ def during_wait(action):
         printer.handlers['PA_TEST_END'] = end_hook
     printer, t, end, idx, files = e2e(mode='apply', setup=setup)
     assert t.end_took < 3., t.end_took
-    seen['child'].proc.wait(5.)
+    assert seen['child'].proc.returncode is not None, 'not reaped'
     return printer, t, end, idx
 
 
@@ -566,6 +568,62 @@ def test_pause_ends_the_wait():
         lambda p: p.send_event('pause_resume:stop_requested'))
     assert printer.scripts[-1] == DEFAULT
     assert 'cancel or pause' in idx[0]['reason'], idx
+
+
+def load_gcode():
+    src = os.path.join(HERE, '..', '..', 'klippy', 'gcode.py')
+    mod = types.ModuleType('gcode')
+    exec(compile(open(src).read(), src, 'exec'), mod.__dict__)
+    return mod
+
+
+def dispatch_of(gc, printer):
+    d = object.__new__(gc.GCodeDispatch)
+    d.printer, d.mutex = printer, contextlib.nullcontext()
+    d._process_commands = lambda *a, **kw: None
+    return d
+
+
+def typed_by_client(gc, printer, line):
+    dispatch_of(gc, printer).run_client_script(line, 'webhooks')
+
+
+def typed_on_console(gc, printer, line):
+    io = object.__new__(gc.GCodeIO)
+    io.gcode = dispatch_of(gc, printer)
+    io.fd, wr = os.pipe()
+    os.write(wr, (line + '\n').encode())
+    io.input_log, io.bytes_read, io.partial_input = [], 0, ''
+    io.pending_commands, io.pipe_is_active = [], False
+    io.is_fileinput, io.is_processing_data = False, True
+    io.m112_r = re.compile('^(?:[nN][0-9]+)?\\s*[mM]112(?:\\s|$)')
+    try:
+        io._process_data(0.)
+    finally:
+        os.close(wr)
+        os.close(io.fd)
+
+
+def test_typed_stop_commands_end_the_wait():
+    gc = load_gcode()
+    for send, line in ((typed_by_client, 'PAUSE'),
+                       (typed_by_client, 'G4 P1\ncancel_print'),
+                       (typed_on_console, 'N7 CANCEL_PRINT ; now')):
+        printer, t, end, idx = during_wait(
+            lambda p: send(gc, p, line))
+        assert printer.scripts[-1] == DEFAULT
+        assert 'cancel or pause' in idx[0]['reason'], (line, idx)
+
+
+def test_other_typed_commands_do_not_count():
+    gc = load_gcode()
+    seen = []
+    printer = types.SimpleNamespace(send_event=seen.append)
+    for line in ('PAUSE_AT_LAYER', 'M117 PAUSE', '; CANCEL_PRINT',
+                 'CANCEL_PRINT_BASE', 'M220 S90'):
+        typed_by_client(gc, printer, line)
+        typed_on_console(gc, printer, line)
+    assert not seen, seen
 
 
 def test_cancel_ends_the_wait():

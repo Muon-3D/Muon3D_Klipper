@@ -805,6 +805,7 @@ class PALineTest:
             child.kill()
             child.close()
             self.children.remove(child)
+            self._reap(child)
         measured = record.get('measured_pa')
         use, why = choose_pa(job, measured)
         if use is not None:
@@ -844,10 +845,26 @@ class PALineTest:
                     child.close()
                     if child in self.children:
                         self.children.remove(child)
+                    self._reap(child)
                     reactor.unregister_timer(timer)
             return reactor.NEVER
 
         timer = reactor.register_timer(poll, reactor.monotonic() + .05)
+
+    def _reap(self, child):
+        # A killed child takes a moment to exit.  poll() collects it without
+        # ever blocking; until it has, ask again from a timer.
+        if child.proc.poll() is not None:
+            return
+        reactor = self.printer.get_reactor()
+
+        def poll(eventtime):
+            if child.proc.poll() is None:
+                return eventtime + .1
+            reactor.unregister_timer(timer)
+            return reactor.NEVER
+
+        timer = reactor.register_timer(poll, reactor.monotonic() + .01)
 
     def _give_up(self, gcmd, job, problem, set_pa, seq=None):
         """The child gave no result: the default PA, one log line."""
