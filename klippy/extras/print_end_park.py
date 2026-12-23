@@ -50,12 +50,18 @@ class PrintEndPark:
 
     def _nothing_homed(self):
         status = self._status_of('toolhead')
-        return status is not None and not status.get('homed_axes', 'xyz')
+        if status is None or status.get('homed_axes', 'xyz'):
+            return False
+        # A print that has laid plastic and then lost its axes is a real
+        # failure: the head may be at the part. That takes the park's own
+        # path, which reports it.
+        stats = self._status_of('print_stats') or {}
+        return not stats.get('filament_used', 0.)
 
     def cmd_PRINT_END_PARK(self, gcmd):
         self.failed = False
         self.error = ''
-        # A print cancelled or failed before it ever homed. Nothing can
+        # A print cancelled or failed before it ever homed or printed. Nothing can
         # move, and nothing is wrong: trying the park only raised "Must
         # home axis first" and a warning to check the printer (KAN-13020).
         self.unhomed = self._nothing_homed()
