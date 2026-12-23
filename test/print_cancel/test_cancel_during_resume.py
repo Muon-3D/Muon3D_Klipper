@@ -112,6 +112,11 @@ class ResumeHarness(Harness):
                      'G91'):
             g.register_command(name, lambda gcmd: None)
 
+    def _cmd_PRINT_END(self, gcmd):
+        # The real one turns the heaters off
+        Harness._cmd_PRINT_END(self, gcmd)
+        self.gcode.run_script_from_command('TURN_OFF_HEATERS')
+
     def resume_then(self, request=None, delay=0.3, heat_after=SLOW_HEAT):
         """Pause a print, send RESUME, then `delay` seconds later `request`
         ('cancel' or 'heaters_off') from its own greenlet, as a webhook
