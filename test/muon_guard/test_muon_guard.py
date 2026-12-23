@@ -746,48 +746,55 @@ def test_forms_of_the_same_command():
 
 
 def test_homing_gate_callback():
+    # KAN-9647: HOMING_GATE takes axis letters and numbers, never a command.
     rig = Rig()
+    for line in ('HOMING_GATE',
+                 'HOMING_GATE AXES=XY',
+                 'HOMING_GATE AXES=O',
+                 'homing_gate axes=xyz',
+                 'HOMING_GATE Z=0 AXES=X PARK=0 STOW=0 X_OFFSET=-5.000'):
+        check(rig.client(line) is None,
+              "HOMING_GATE with axis letters passes: %s" % line)
     for line in ('HOMING_GATE CALLBACK=G28',
                  'HOMING_GATE CALLBACK="G28 X Y"',
-                 'HOMING_GATE CALLBACK="G28 O"',
-                 'homing_gate callback=G28'):
-        check(rig.client(line) is None,
-              "HOMING_GATE with a G28 callback passes: %s" % line)
-    for line in ('HOMING_GATE CALLBACK=G28.1',
                  'HOMING_GATE CALLBACK=SET_KINEMATIC_POSITION',
-                 'HOMING_GATE CALLBACK="FORCE_MOVE STEPPER=stepper_z"',
                  'HOMING_GATE CALLBACK=_HOME_Z',
-                 'HOMING_GATE CALLBACK='):
+                 'HOMING_GATE AXES=X_HOME_Z',
+                 'HOMING_GATE AXES=XQ',
+                 'HOMING_GATE AXES="X Y"',
+                 'HOMING_GATE AXES=X"_HOME_Z'):
         check(rig.client(line) is not None,
-              "HOMING_GATE with another callback is refused: %s" % line)
+              "HOMING_GATE with a command or a bad axis is refused: %s" % line)
 
 
 def test_homing_gate_button_passes_the_gate():
     # The CONTINUE button of the homing-blocked prompt (homing.cfg) sends
-    # HOMING_GATE with Z and a quoted CALLBACK. Take the line from the macro
+    # HOMING_GATE with Z, AXES and numbers. Take the line from the macro
     # itself, so a change to it is checked here.
     with open(os.path.join(MACRO_DIR, 'homing.cfg'), encoding='utf-8') as f:
         m = re.search(r'prompt_footer_button CONTINUE\|([^|"]+)\|', f.read())
     check(m is not None, "homing.cfg has the CONTINUE button")
     template = m.group(1)
-    check('{for_z}' in template and '{params.CALLBACK}' in template,
-          "the CONTINUE button sends Z and CALLBACK: %r" % (template,))
+    check('{for_z}' in template and '{REPLAY_AXES}' in template
+          and '{NUMS}' in template and 'CALLBACK' not in template,
+          "the CONTINUE button sends Z, AXES and numbers: %r" % (template,))
     rig = Rig()
+    nums = 'PARK=1 STOW=0 X_OFFSET=-5.000 TOLERANCE=1.000 NOZZLE_CHECK=0'
     for for_z in ('0', '1'):
-        for callback in ('G28', 'G28 X Y', 'G28 O'):
+        for axes in ('', ' AXES=XY', ' AXES=O', ' AXES=XYZ'):
             line = (template.replace('{for_z}', for_z)
-                    .replace('{params.CALLBACK}', callback))
+                    .replace('{REPLAY_AXES}', axes).replace('{NUMS}', nums))
             err = rig.client(line)
             check(err is None,
                   "the homing-blocked CONTINUE button passes: %s (%s)"
                   % (line, err))
             check(len(rig.calls) == 1, "and it ran: %s" % (line,))
-    for line in ("HOMING_GATE Z=2 CALLBACK='G28 X Y'",
-                 "HOMING_GATE Z=-1 CALLBACK=G28",
-                 "HOMING_GATE Z=1 CALLBACK='G28.1 X'",
-                 "HOMING_GATE Z=1 CALLBACK=_HOME_Z",
-                 "HOMING_GATE Z=1 CALLBACK='FORCE_MOVE STEPPER=stepper_z'",
-                 "HOMING_GATE Z=1 FOO=1 CALLBACK=G28"):
+    for line in ("HOMING_GATE Z=2 AXES=XY",
+                 "HOMING_GATE Z=-1",
+                 "HOMING_GATE Z=1 FOO=1 AXES=X",
+                 "HOMING_GATE Z=1 PARK=2",
+                 "HOMING_GATE Z=1 STOW=9",
+                 "HOMING_GATE Z=1 X_OFFSET=40"):
         err = rig.client(line)
         check(err is not None and refused_text_ok(err),
               "HOMING_GATE outside the button's form is refused: %s (%r)"
@@ -850,7 +857,7 @@ def line_for(entry, end=1):
             val = {'@extruder_max_temp': '265',
                    '@bed_max_temp': '130'}.get(val, val)
         elif v.startswith('~'):
-            val = ('PLA' if 'MATERIAL' in k else 'bicubic'
+            val = ('XY' if k == 'AXES' else 'PLA' if 'MATERIAL' in k else 'bicubic'
                    if k == 'ALGORITHM' else '+' if k == 'Z' else 'PAUSE'
                    if k == 'MACRO' else '5'
                    if k == 'LAYER' else 'normal'
