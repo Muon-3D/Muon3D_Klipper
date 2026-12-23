@@ -47,9 +47,13 @@ class PauseResume:
             self.v_sd.request_cancel()
         self.gcode.run_script("CANCEL_PRINT")
     def _handle_pause_request(self, web_request):
-        self.gcode.run_script("PAUSE")
+        self.gcode.run_client_request("PAUSE")
     def _handle_resume_request(self, web_request):
-        self.gcode.run_script("RESUME")
+        # Muon (KAN-13018): a resume is for now.  Behind a long command it
+        # is refused, it does not start moving when that command ends.
+        self.gcode.run_client_request(
+            "RESUME", starts=True,
+            start_by=web_request.get('start_by', None, types=(int, float)))
     def get_status(self, eventtime):
         return {
             'is_paused': self.is_paused

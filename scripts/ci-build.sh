@@ -307,6 +307,7 @@ finish_test bed_removal "Test bed_removal_detector pauses only in the print phas
 # MUON: M1 machine state, start/resume gates and heat waits (m1_machine).
 start_test m1_machine "Test m1_machine gates, heat waits and pause bookkeeping"
 $PYTHON test/m1_machine/test_m1_machine.py
+$PYTHON test/m1_machine/test_start_question.py
 finish_test m1_machine "Test m1_machine gates, heat waits and pause bookkeeping"
 
 # MUON: the unlock retract without FORCE_MOVE, which is off (KAN-380).

@@ -3,7 +3,7 @@
 # Copyright (C) 2016-2025  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, logging, collections, shlex, operator
+import os, re, logging, collections, contextlib, shlex, operator, time
 import greenlet
 
 class CommandError(Exception):
@@ -16,6 +16,23 @@ class CommandError(Exception):
 # sessions.  It is not reported as an error: nothing failed.
 class CommandAbort(CommandError):
     pass
+
+# Client requests that must not simply queue on the gcode mutex (Muon), see
+# GCodeDispatch.set_client_hold().
+# How long a request that starts heat or motion waits for the mutex.  Short
+# enough that a client is still there for the answer.
+START_LOCK_TIME = 5.
+START_COMMANDS = frozenset((
+    'SDCARD_PRINT_FILE', 'M24', 'PRINT_START', 'RESUME', '_BED_RESUME_NOW'))
+# CANCEL_AND_CLOSE is the cancel button of the M1's "Homing blocked" prompt
+CANCEL_COMMANDS = frozenset(('CANCEL_PRINT', 'CANCEL_AND_CLOSE'))
+RESTART_COMMANDS = frozenset(('RESTART', 'FIRMWARE_RESTART'))
+PAUSE_COMMANDS = frozenset(('PAUSE', ''))
+START_BUSY_MSG = ("The printer is busy, so this was not started. Try again"
+                  " when it has finished.")
+START_LATE_MSG = "Starting took too long, so this was not started. Try again."
+HOLD_DROPPED_MSG = ("Not done: a print start was waiting for a person. Send"
+                    " it again if you still want it.")
 
 # Custom "tuple" class for coordinates - add easy access to x, y, z components
 class Coord(tuple):
@@ -123,6 +140,9 @@ class GCodeDispatch:
         self._abort_owner = None
         self._abort_msg = None
         self._abort_hold = 0
+        # Client hold, see set_client_hold()
+        self.client_hold = None
+        self.client_hold_count = 0
         self.output_callbacks = []
         self.base_gcode_handlers = self.gcode_handlers = {}
         self.ready_gcode_handlers = {}
@@ -234,6 +254,13 @@ class GCodeDispatch:
             raise self.error("Refused: the client command check failed. Dev"
                              " mode is off, so only allowlisted commands"
                              " can be started.")
+    def _split_command(self, line):
+        # The command word of a line without its comment, and the line's parts
+        parts = self.args_r.split(line.upper())
+        if ''.join(parts[:2]) == 'N':
+            # Skip line number at start of command
+            return ''.join(parts[3:5]).strip(), parts
+        return ''.join(parts[:3]).strip(), parts
     def _process_commands(self, commands, need_ack=True, origin=None):
         # `origin` names the client door the commands came in through
         # (webhooks, pty, file) and is None for everything the printer runs
@@ -246,12 +273,7 @@ class GCodeDispatch:
             if cpos >= 0:
                 line = line[:cpos]
             # Break line into parts and determine command
-            parts = self.args_r.split(line.upper())
-            if ''.join(parts[:2]) == 'N':
-                # Skip line number at start of command
-                cmd = ''.join(parts[3:5]).strip()
-            else:
-                cmd = ''.join(parts[:3]).strip()
+            cmd, parts = self._split_command(line)
             # Build gcode "params" dictionary
             params = { parts[i]: parts[i+1].strip()
                        for i in range(1, len(parts), 2) }
@@ -333,15 +355,133 @@ class GCodeDispatch:
         if (self._abort_msg is not None and not self._abort_hold
                 and greenlet.getcurrent() is self._abort_owner):
             raise CommandAbort(self._abort_msg)
-    def run_client_script(self, script, origin, abortable=False):
+    def run_client_script(self, script, origin, abortable=False,
+                          start_by=None):
         # The doors a client uses. Only the commands on this level are
         # checked; see muon_guard.  abortable: see run_abortable_script().
+        # start_by: see _start_deadline().
         if abortable:
             self.run_abortable_script(script, origin)
             return
+        lines = script.split('\n')
+        names = set(self._split_command(line.split(';', 1)[0].strip())[0]
+                    for line in lines)
+        if 'M112' in names:
+            self.gcode_handlers.get('M112', self.cmd_M112)(
+                self.create_gcode_command('M112', 'M112', {}))
+            return
+        stops = names & CANCEL_COMMANDS or (self.client_hold is not None
+                                            and names & RESTART_COMMANDS)
+        if stops:
+            self._stop_running_line()
+        elif self.client_hold is not None:
+            self._run_beside_hold(lines, origin)
+            return
+        deadline = None
+        if names & START_COMMANDS and not stops:
+            deadline = self._start_deadline(start_by)
+        with self._client_lock(deadline, stops or names <= PAUSE_COMMANDS):
+            self._process_commands(lines, need_ack=False, origin=origin)
+    # Client requests that must not simply queue (Muon, KAN-13018).
+    # Everything a client sends takes the gcode mutex, so it waits behind
+    # whatever runs, for as long as that runs, and then runs itself, however
+    # long ago it was asked for.  Three things are different:
+    #   * A stop goes ahead of what it stops: M112 at once, CANCEL_PRINT by
+    #     ending the PRINT_START in progress first, as the
+    #     pause_resume/cancel request does, and a restart the same way while
+    #     a print start waits for a person.
+    #   * A request that starts heat or motion on a person's word (a print
+    #     start, a resume) is meant for now.  It gets the mutex within
+    #     START_LOCK_TIME or it is refused; it never runs later.
+    #   * While a print start waits for a person (m1_machine sets a client
+    #     hold) nothing may queue up behind it: a G28 sent then would run
+    #     in the print, or right after the cancel.  What allow(name, params)
+    #     accepts runs beside the wait, everything else is refused, and so
+    #     is what was already in the queue when the hold began.
+    def set_client_hold(self, allow, msg=None):
+        self.client_hold = None if allow is None else (allow, msg)
+        if allow is not None:
+            self.client_hold_count += 1
+    def run_pty_commands(self, pending_commands):
+        # The pseudo-terminal answers each line and has no script to refuse.
+        # As before, except during a client hold and after one.
+        holds = self.client_hold_count
+        if self.client_hold is None:
+            with self.mutex:
+                if self.client_hold_count == holds:
+                    self._process_commands(pending_commands, origin='pty')
+                    return
+            self._respond_error(HOLD_DROPPED_MSG)
+            return
+        for line in pending_commands:
+            try:
+                self.run_client_script(line, 'pty')
+            except CommandAbort as e:
+                self.respond_info(str(e))
+            except self.error as e:
+                self._respond_error(str(e))
+    def run_client_request(self, script, starts=False, start_by=None):
+        # A client request with an endpoint of its own (pause, resume)
+        if self.client_hold is not None:
+            raise self.error(self.client_hold[1])
+        deadline = self._start_deadline(start_by) if starts else None
+        with self._client_lock(deadline, not starts):
+            self._process_commands(script.split('\n'), need_ack=False)
+    def _start_deadline(self, start_by):
+        # start_by is when the caller gives up, on this computer's
+        # time.monotonic().  It can only shorten the wait.  It also covers
+        # the time the request itself spent on its way here.
+        now = self.printer.get_reactor().monotonic()
+        deadline = now + START_LOCK_TIME
+        if start_by is not None:
+            deadline = min(deadline, now + start_by - time.monotonic())
+        return deadline
+    @contextlib.contextmanager
+    def _client_lock(self, deadline=None, keep=False):
+        # keep: a stop or a pause that was already queued when a hold began
+        # still runs after it
+        holds = self.client_hold_count
+        if deadline is not None:
+            # Wait for a free mutex without queueing on it, so that giving
+            # up leaves nothing behind.  Nothing runs between the last
+            # test() and the lock below.
+            reactor = self.printer.get_reactor()
+            now = reactor.monotonic()
+            if now >= deadline:
+                raise self.error(START_LATE_MSG)
+            while self.mutex.test():
+                if self.client_hold is not None:
+                    raise self.error(self.client_hold[1])
+                if now >= deadline:
+                    raise self.error(START_BUSY_MSG)
+                now = reactor.pause(min(deadline, now + .050))
         with self.mutex:
-            self._process_commands(script.split('\n'), need_ack=False,
-                                   origin=origin)
+            if self.client_hold_count != holds and not keep:
+                raise self.error(HOLD_DROPPED_MSG)
+            yield
+    def _stop_running_line(self):
+        sd = self.printer.lookup_object('virtual_sdcard', None)
+        if sd is not None:
+            sd.request_cancel()
+    def _run_beside_hold(self, lines, origin):
+        # The whole script or nothing
+        allow, msg = self.client_hold
+        for line in lines:
+            line = line.split(';', 1)[0].strip()
+            cmd, parts = self._split_command(line)
+            if not cmd:
+                continue
+            gcmd = GCodeCommand(self, cmd, line, {
+                parts[i]: parts[i+1].strip()
+                for i in range(1, len(parts), 2)}, False)
+            if cmd.split()[0] in ('M117', 'M118'):
+                # Free text after it, see cmd_default()
+                cmd = cmd.split()[0]
+            elif not self.is_traditional_gcode(cmd):
+                self._get_extended_params(gcmd)
+            if not allow(cmd, gcmd.get_command_parameters()):
+                raise self.error(msg)
+        self._process_commands(lines, need_ack=False, origin=origin)
     def get_mutex(self):
         return self.mutex
     def create_gcode_command(self, command, commandline, params):
@@ -571,8 +711,7 @@ class GCodeIO:
         self.is_processing_data = True
         while pending_commands:
             self.pending_commands = []
-            with self.gcode_mutex:
-                self.gcode._process_commands(pending_commands, origin='pty')
+            self.gcode.run_pty_commands(pending_commands)
             pending_commands = self.pending_commands
         self.is_processing_data = False
         if self.fd_handle is None:
