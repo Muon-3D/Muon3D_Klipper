@@ -62,9 +62,29 @@ IDLE_ONLY = ('LOAD_CELL_READ', 'LOAD_CELL_DIAGNOSTIC')
 # a macro homes inside a pause (the filament macros home X and Y) is not a
 # client's command, so it is not checked, and the CONTINUE button of such an
 # X/Y home (HOMING_GATE Z=0) still works.
-HOMES = ('G28', 'CHOME', 'HOMING_GATE')
+# The raw homes are listed too: with the allowlist off a client can reach
+# them, and inside a macro they are never checked.
+HOMES = ('G28', 'CHOME', 'HOMING_GATE', 'G28.1', '_HOME_X', '_HOME_Y',
+         '_HOME_Z', '_LOAD_CELL_HOME_Z', '_HOME_Z_FROM_LAST_PROBE')
 HOME_PAUSED = ("Home waits while a print is paused. Resume or cancel the "
                "print first.")
+
+
+
+def _homes_xy_only(callback):
+    # The CONTINUE button of an X/Y home in a pause: a G28 callback that
+    # names X or Y and never Z. Anything else (a bare G28, G28 O, a Z or a
+    # callback that is not G28) homes Z or cannot be told apart, so it waits.
+    words = str(callback or '').replace('"', ' ').replace("'", ' ')
+    words = words.upper().split()
+    if not words or words[0] != 'G28':
+        return False
+    axes = set()
+    for word in words[1:]:
+        key = word.split('=', 1)[0] if '=' in word else word[:1]
+        if key in ('X', 'Y', 'Z', 'O') or '=' not in word:
+            axes.add(key[:1])
+    return bool(axes) and axes <= set('XY')
 
 NAME_RE = re.compile(r'^[A-Z0-9_.]+$')
 KEY_RE = re.compile(r'^[A-Z0-9_]+$')
@@ -348,7 +368,8 @@ class MuonGuard:
             if (stats is not None
                     and stats.get_status(0.).get('state') == 'paused'
                     and not (name == 'HOMING_GATE'
-                             and str(params.get('Z', '1')).strip() == '0')):
+                             and str(params.get('Z', '1')).strip() == '0'
+                             and _homes_xy_only(params.get('CALLBACK')))):
                 return False, HOME_PAUSED
         elif name == 'Z_OFFSET_APPLY_PROBE':
             home = self.printer.lookup_object('gcode_move').homing_position

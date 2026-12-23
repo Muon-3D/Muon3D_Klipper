@@ -1624,6 +1624,44 @@ def test_home_waits_while_a_print_is_paused():
     check(rig.client('G28') is None, "dev mode allows it")
 
 
+def test_home_button_in_a_pause_never_homes_z():
+    # The X/Y CONTINUE exception holds only for a G28 callback that names X
+    # or Y and never Z (KAN-13140). A bare G28 or G28 O homes Z.
+    waits = ("HOMING_GATE Z=0 CALLBACK=G28",
+             "HOMING_GATE Z=0 CALLBACK='G28 X Y Z'",
+             "HOMING_GATE Z=0 CALLBACK='G28 O'",
+             "HOMING_GATE Z=0 CALLBACK='G28 Z'",
+             "HOMING_GATE Z=0 CALLBACK='G28 X Z=1'",
+             "HOMING_GATE Z=0 CALLBACK='G28 PARK=0'")
+    runs = ("HOMING_GATE Z=0 CALLBACK='G28 X Y'",
+            "HOMING_GATE Z=0 CALLBACK='G28 X'",
+            "HOMING_GATE Z=0 CALLBACK='g28 y STOW=0'")
+    for values in ({}, {'enforce_allowlist': False}):
+        for line in waits:
+            rig = Rig(values=values)
+            rig.print_stats.state = 'paused'
+            err = rig.client(line)
+            check(err == muon_guard.HOME_PAUSED and rig.calls == [],
+                  "%s waits while paused: %r %r" % (line, err, rig.calls))
+        for line in runs:
+            rig = Rig(values=values)
+            rig.print_stats.state = 'paused'
+            err = rig.client(line)
+            check(err is None and rig.calls == [line],
+                  "%s runs while paused: %r" % (line, err))
+
+
+def test_raw_homes_wait_while_paused_with_the_allowlist_off():
+    for line in ('G28.1 Z', '_HOME_Z', '_HOME_X', '_HOME_Y',
+                 '_LOAD_CELL_HOME_Z', '_HOME_Z_FROM_LAST_PROBE',
+                 'N10 G28', 'G28X'):
+        rig = Rig(values={'enforce_allowlist': False})
+        rig.print_stats.state = 'paused'
+        err = rig.client(line)
+        check(err == muon_guard.HOME_PAUSED and rig.calls == [],
+              "%s waits while paused: %r %r" % (line, err, rig.calls))
+
+
 def test_babystep_toward_zero_is_always_allowed():
     rig = Rig()
     rig.gm.homing_position[2] = 1.5
