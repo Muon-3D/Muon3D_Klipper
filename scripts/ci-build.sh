@@ -375,6 +375,11 @@ start_test print_cancel "Test cancel during PRINT_START"
 $PYTHON test/print_cancel/test_cancel_during_print_start.py
 finish_test print_cancel "Test cancel during PRINT_START"
 
+# MUON: KAN-13158, cancel or heaters off while RESUME is reheating.
+start_test resume_cancel "Test cancel during a resume's reheat"
+$PYTHON test/print_cancel/test_cancel_during_resume.py
+finish_test resume_cancel "Test cancel during a resume's reheat"
+
 # MUON: an error in CUT_FILAMENT's cutter sequence re-enables contact_guard
 # (KAN-1940); batch mode exits on any error, so this reads the log.
 start_test cut_filament_error "Test CUT_FILAMENT error re-enables contact_guard"
