@@ -51,6 +51,10 @@
 #   * A question has an id (gate.confirm_id) and the yes names it. It is new
 #     for every question, and a part that goes missing withdraws the question,
 #     so a yes counts once, for this print and this wait only.
+#   * A yes stands for the plate as it lies there. Lifting the plate before Z
+#     has been homed on it takes the yes back, also when it is put down again
+#     at once (_plate_removed): a refitted plate is asked about again, and a
+#     start ends at its Z home, without the move.
 #   * No yes: the gate's timeout ends the print start.
 #   * A start with nothing missing is not asked: the client just did.
 #   * Until the yes the printer is cold and still. The heaters are held at 0,
@@ -382,6 +386,9 @@ class M1Machine:
         self.gate = None               # the start that waits, _wait_for_yes
         self.holding_still = False     # no yes yet: no heat, no motion
         self.last_yes = None           # the id of the yes that started it
+        self.yes_open = False          # a yes, and Z not homed since
+        self.yes_taken_back = False    # the plate was lifted after it
+        self.refitting = False         # in _plate_back
         self.v_sd = self.display = None
         self.waiting_text = None       # what _show_waiting last showed
         self.prompt = None             # what this module last showed
@@ -390,6 +397,10 @@ class M1Machine:
         printer.register_event_handler('klippy:ready', self._ready)
         printer.register_event_handler('virtual_sdcard:reset_file',
                                        self._new_file)
+        printer.register_event_handler('bed_removal_detector:removed',
+                                       self._plate_removed)
+        printer.register_event_handler('homing:homing_move_begin',
+                                       self._homing_move_begin)
         for name, func in (
                 ('MACHINE_WAIT_READY', self.cmd_MACHINE_WAIT_READY),
                 ('MACHINE_REQUIRE', self.cmd_MACHINE_REQUIRE),
@@ -446,6 +457,42 @@ class M1Machine:
         # so that a cancel pressed on it afterwards does not move either.
         self.holding_still = False
         self.last_yes = None
+        self._close_yes()
+
+    # --- The plate after a yes ----------------------------------------------
+    def _close_yes(self):
+        self.yes_open = self.yes_taken_back = False
+
+    def _start_phase(self):
+        if self.start_mark is None:
+            return ''
+        return getattr(self.start_mark, 'variables', {}).get('phase') or ''
+
+    def _yes_stands(self):
+        """A yes was given and Z has not been homed on that plate yet: in
+        _plate_back until its home is done, at a print start until the first
+        phase that follows the home."""
+        return self.yes_open and (self.refitting
+                                  or self._start_phase() in ('', 'start'))
+
+    def _plate_removed(self):
+        # From bed_removal_detector, at the moment it sees it, so that a plate
+        # lifted and put down between two looks counts too.
+        g = self.gate
+        if g is not None:
+            g['lifted'] = True
+            g.update(state='waiting', confirm_id=None, confirmed=False,
+                     missing=missing(g['action'], self.conditions(
+                         self.reactor.monotonic())))
+        elif self._yes_stands():
+            self.yes_taken_back = self.holding_still = True
+
+    def _homing_move_begin(self, hmove):
+        # An abort while the move is being set up: it ends without moving, and
+        # the G28 raises "Homing aborted: ..."
+        if (self.yes_taken_back and self._yes_stands()
+                and hmove.involves_z()):
+            hmove.abort("the build plate was lifted after the answer")
 
     # --- Reading the machine ------------------------------------------------
     def _status_of(self, obj, eventtime):
@@ -562,7 +609,7 @@ class M1Machine:
         """bed_removal_detector: whether a plate pull now is PRINT_START's
         to put right (no pause), see PLATE_PULL_RECOVERABLE. At the gate,
         before the first phase, it always is."""
-        if self.gate is not None:
+        if self.gate is not None or self._yes_stands():
             return True
         if self.start_mark is None:
             return False
@@ -615,6 +662,11 @@ class M1Machine:
                 t = self._target(name)
                 if t > 0.:
                     self.job_targets[key] = t
+        if self.yes_open and self.gate is None and not self._yes_stands():
+            # Homed: from here on a plate pull is PRINT_START's as always
+            if self.yes_taken_back:
+                self.holding_still = False
+            self._close_yes()
         self._track_bed_fault(c)
         if c['toolhead'] == 'disconnected' and self.toolhead_connects:
             # Not before the first connect: at a Klipper start the deferred
@@ -798,6 +850,7 @@ class M1Machine:
             raise gcmd.error(NO_FILE)
         self.holding_still = False
         self.last_yes = None
+        self._close_yes()
         miss = missing(action, self.conditions(eventtime))
         if not miss:
             return
@@ -868,6 +921,8 @@ class M1Machine:
                     miss = sorted(miss + ['filament_not_grabbed'],
                                   key=ORDER.index)
                 self._refuse_latched(gcmd, action, miss)
+                if self.gate.pop('lifted', False):
+                    ask, met_since = True, None
                 gone = [m for m in miss if m in stops]
                 if gone:
                     raise gcmd.error("The print start stopped: %s" % (
@@ -901,6 +956,7 @@ class M1Machine:
                 eventtime = reactor.pause(eventtime + self.poll_time)
             # Only here: every other way out leaves the printer still
             self.last_yes = self.gate['confirm_id']
+            self.yes_open, self.yes_taken_back = ask, False
             self.holding_still = False
         finally:
             self.gate = None
@@ -1085,10 +1141,11 @@ class M1Machine:
         # height went with the plate). PRINT_START's first bed wait uses it,
         # together with bed_removal_detector not pausing in
         # PLATE_PULL_RECOVERABLE.
+        self._close_yes()              # PRINT_START has homed Z by now
         self._heat_wait(gcmd, name, heater, minimum, timeout,
                         gcmd.get('REHOME', ''))
 
-    def _heat_wait(self, gcmd, name, heater, minimum, timeout, rehome=''):
+    def _heat_wait(self, gcmd, name, heater, minimum, timeout, rehome):
         stops = HEAT_STOPS.get(name, HEAT_STOPS['extruder'])
         check_abort = getattr(self.gcode, 'check_abort', None)
         start = eventtime = self.reactor.monotonic()
@@ -1137,30 +1194,68 @@ class M1Machine:
         gcmd.respond_info("Build plate removed: fit it again. The printer"
                           " asks before the print start goes on (Z is homed"
                           " again first)")
-        self._wait_for_yes(gcmd, 'print', self.gate_timeout, self.settle_time,
-                           ask=True, stops=('toolhead_disconnected',))
-        if self.heaters is not None:
-            self.heaters.set_temperature(heater, want)
-            if want_hotend > 0.:
-                self.heaters.set_temperature(hotend, want_hotend)
-        gcmd.respond_info("Plate back: %s to %.0f C again, homing Z again"
-                          % (name, want))
-        if want_hotend > 0.:
-            # Z was measured with the hot end this warm, and is again
-            self._heat_wait(gcmd, self.hotend_name, hotend,
-                            want_hotend - HOTEND_BACK_BAND, self.heat_timeout)
-            if (self.conditions(self.reactor.monotonic()).get('plate')
-                    in ('absent', 'unknown')):
-                # Off again meanwhile: the bed wait sees it and asks again
-                return
-        self.gcode.run_script_from_command(rehome)
-        if not self._z_known(self.reactor.monotonic()):
-            # Homing again did not give a height: do not wait (and home)
-            # round and round
-            raise gcmd.error("Z was homed again after the plate was"
-                             " refitted, but its height is still not"
-                             " known")
+        self.refitting = True
+        try:
+            while True:
+                self._wait_for_yes(gcmd, 'print', self.gate_timeout,
+                                   self.settle_time, ask=True,
+                                   stops=('toolhead_disconnected',))
+                if self.heaters is not None:
+                    self.heaters.set_temperature(heater, want)
+                    if want_hotend > 0.:
+                        self.heaters.set_temperature(hotend, want_hotend)
+                gcmd.respond_info("Plate back: %s to %.0f C again, homing Z"
+                                  " again" % (name, want))
+                # Z was measured with the hot end this warm, and is again
+                if want_hotend <= 0. or self._warm_again(
+                        gcmd, hotend, want_hotend - HOTEND_BACK_BAND, heater,
+                        want):
+                    break
+                gcmd.respond_info("The build plate or another part was taken"
+                                  " off after the answer: asking again")
+            self.gcode.run_script_from_command(rehome)
+            if (self.yes_taken_back
+                    or not self._z_known(self.reactor.monotonic())):
+                # Homing again did not give a height: do not wait (and home)
+                # round and round
+                raise gcmd.error("Z was homed again after the plate was"
+                                 " refitted, but its height is still not"
+                                 " known")
+        finally:
+            self.refitting = False
+            self._close_yes()
         self._run_led('LED_SETUP_PROGRESS')
+
+    def _warm_again(self, gcmd, hotend, minimum, bed, want):
+        """After the yes to a refitted plate: wait for the hot end. False as
+        soon as the yes no longer stands: the plate was lifted, or anything
+        else a start needs went missing, for however short a time. The bed
+        target remembers it (it goes to 0 with the plate and the column)."""
+        name = self.hotend_name
+        check_abort = getattr(self.gcode, 'check_abort', None)
+        start = eventtime = self.reactor.monotonic()
+        while not self.printer.is_shutdown():
+            if check_abort is not None:
+                check_abort()
+            miss = missing('print', self.conditions(eventtime))
+            self._refuse_latched(gcmd, 'print', miss)
+            if (miss or self.yes_taken_back
+                    or bed.get_temp(eventtime)[1] < want):
+                return False
+            temp, target = hotend.get_temp(eventtime)
+            if temp >= minimum:
+                return True
+            if target < minimum:
+                raise gcmd.error("%s was turned off while waiting for it"
+                                 % (name,))
+            if self.heat_timeout and eventtime - start >= self.heat_timeout:
+                raise gcmd.error(
+                    "%s did not reach %.0f C within %s (at %.1f C). Check the"
+                    " heater and try again." % (
+                        name, minimum, _duration(self.heat_timeout), temp))
+            gcmd.respond_raw("%s: %.1f / %.1f" % (name, temp, target))
+            eventtime = self.reactor.pause(eventtime + self.poll_time)
+        raise gcmd.error("Shutdown while waiting for %s" % (name,))
 
     cmd_MACHINE_PAUSED_help = (
         "(PAUSE) record a new pause, its REASON and the part-fan speed FAN"

@@ -1830,7 +1830,8 @@ SETTLE seconds and a person was needed for that, ask "Is the plate empty?"
 and continue only when the
 [m1_machine/confirm_start](API_Server.md#m1_machineconfirm_start) request says
 yes; fitting a part is not an answer, and a part that goes missing withdraws
-the question. A wait for the printer itself (bed power back from a dropout, a
+the question. Lifting the plate after the yes, before Z is homed on it, takes the
+yes back: the print start then ends at its Z home, without that move. A wait for the printer itself (bed power back from a dropout, a
 sensor's first reading) of at most 15 seconds continues without asking. Fails
 at once on a latched fault (its acknowledgement is a gcode command that cannot
 run during the wait) and for ACTION=print outside a print file, and later after
@@ -1852,7 +1853,8 @@ column, for the hot end the toolhead, its sensor, or the fan. With REHOME, a
 plate pulled during the wait (or before it, with the plate height lost) is
 waited out instead, as MACHINE_WAIT_READY does it, with the hot end off too and
 the same question: after the yes the targets are set again, the hot end warms up
-and the macro runs to home Z again. PRINT_START's first bed wait uses it.
+and the macro runs to home Z again. If the plate is lifted or another part goes
+missing meanwhile, the heaters go off and it asks again. PRINT_START's first bed wait uses it.
 
 #### MACHINE_PAUSED
 `MACHINE_PAUSED REASON=<code> [FAN=<0..1>]`: Called by PAUSE. Records a new

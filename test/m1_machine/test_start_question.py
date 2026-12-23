@@ -469,6 +469,65 @@ class StartQuestion(unittest.TestCase):
         self.assertStill(rig)
 
 
+class RefittedPlate(unittest.TestCase):
+    """The plate comes off in PRINT_START's bed wait, with the detector's own
+    readings and events."""
+
+    def to_the_yes(self, rig):
+        # The Z home is behind us, the bed is heating, the hot end is warm
+        rig._macro('BED_WAIT', {'abortable': 'True', 'gcode': '\n'.join([
+            'MACHINE_WAIT_READY ACTION=print', 'MARK_PHASE',
+            'M140 S65', 'M104 S135',
+            'MACHINE_HEAT_WAIT HEATER=heater_bed MINIMUM=55'
+            ' REHOME=_PRINT_START_REHOME_Z', 'STEP NAME=mesh'])})
+        rig._macro('_PRINT_START_REHOME_Z', {'gcode': 'G28'})
+        assert rig.wait_until(lambda: rig.det.plate_present())
+        rig.start(lines=('BED_WAIT', 'STEP NAME=body'))
+        assert rig.wait_until(lambda: rig.bed.target == 65.)
+        rig.plate(False)
+        assert rig.wait_until(lambda: rig.gate() is not None)
+        rig.hotend.last_temp = 30.          # cooled while it waited
+        rig.plate(True)
+        rig.first = rig.question()
+        assert not rig.hotend.target and not rig.bed.target
+        rig.answered(rig.yes())
+        assert rig.wait_until(lambda: rig.hotend.target == 135.)
+
+    def play(self, scenario, **kw):
+        rig = Rig(**kw)
+        rig.run(scenario)
+        return rig
+
+    def test_lifted_and_put_back_while_the_hot_end_warms_up(self):
+        def scenario(rig):
+            self.to_the_yes(rig)
+            rig.plate(False)
+            rig.plate(True)
+            rig.second = rig.question()
+            rig.cold = rig.hotend.target == rig.bed.target == 0.
+            rig.hotend.last_temp = 135.     # warm enough to go on by itself
+            rig.old = rig.yes(rig.first)
+            rig.answered(rig.old)
+            rig.ended()
+        rig = self.play(scenario, gate_timeout=3.)
+        self.assertNotEqual(rig.first, rig.second)
+        self.assertTrue(rig.cold)
+        self.assertIn('no longer open', rig.old.error)
+        self.assertEqual(rig.moves, [])
+        self.assertEqual(rig.state(), 'error')
+
+    def test_left_alone_it_homes_and_goes_on(self):
+        def scenario(rig):
+            self.to_the_yes(rig)
+            rig.before = list(rig.moves)
+            rig.hotend.last_temp = 135.
+            assert rig.wait_until(lambda: 'G28' in rig.moves)
+            rig.answered(rig.request('pause_resume/cancel'))
+            rig.ended()
+        rig = self.play(scenario)
+        self.assertEqual(rig.before, [])
+
+
 class LateStart(unittest.TestCase):
     """A start or a resume begins soon or not at all."""
 

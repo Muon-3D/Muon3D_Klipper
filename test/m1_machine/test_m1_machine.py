@@ -408,6 +408,17 @@ class Machine:
                 self.reactor.schedule(0.5, look)
         self.reactor.schedule(0.5, look)
 
+    def lift(self, back_after=None):
+        """The plate comes off, as bed_removal_detector handles it: the bed
+        off, then its event. Put down again after `back_after` seconds."""
+        self.detector.present = False
+        self.heaters.heaters['heater_bed'].target = 0.
+        self.printer.handlers.get('bed_removal_detector:removed',
+                                  lambda: None)()
+        if back_after is not None:
+            self.reactor.schedule(back_after, lambda: setattr(
+                self.detector, 'present', True))
+
     def heat_and_motion(self):
         """What a wait must not have done: heater targets and scripts."""
         return ([h.target for h in self.heaters.heaters.values()],
@@ -964,6 +975,113 @@ class TestStartQuestion(unittest.TestCase):
             self.assertFalse(m.m1.get_status(0)['holding_still'])
 
 
+class FakeHomingMove:
+    def __init__(self, z):
+        self.z = z
+        self.aborted = None
+
+    def involves_z(self):
+        return self.z
+
+    def abort(self, reason):
+        self.aborted = reason
+        return True
+
+
+class TestPlateLiftedAfterTheYes(unittest.TestCase):
+    """A yes stands for the plate as it lies there, until Z is homed on it.
+    The refitted plate's side of it is in TestHeatWait."""
+
+    def started(self, asked=True):
+        m = Machine(settle_time=1., gate_timeout=600.)
+        m.m1.start_mark = type('Mark', (), {'variables': {'phase': ''}})()
+        m.start_print()
+        if asked:
+            m.detector.present = False
+            m.reactor.schedule(2., lambda: setattr(
+                m.detector, 'present', True))
+            m.yes_when_asked()
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        m.m1.start_mark.variables['phase'] = 'start'
+        return m
+
+    def home(self, m, z=True):
+        move = FakeHomingMove(z)
+        m.printer.handlers['homing:homing_move_begin'](move)
+        return move.aborted
+
+    def test_the_start_ends_at_its_z_home(self):
+        m = self.started()
+        m.lift()
+        m.detector.present = True      # put down again at once
+        self.assertIsNone(self.home(m, z=False))
+        self.assertIn('lifted after the answer', self.home(m))
+        self.assertTrue(m.m1.get_status(0)['holding_still'])
+        self.assertTrue(m.m1.plate_pull_recoverable())
+
+    def test_an_untouched_plate_is_homed_on(self):
+        m = self.started()
+        self.assertIsNone(self.home(m))
+        self.assertFalse(m.m1.get_status(0)['holding_still'])
+
+    def test_a_start_that_was_not_asked_about_is_as_before(self):
+        m = self.started(asked=False)
+        m.lift()
+        self.assertIsNone(self.home(m))
+        self.assertFalse(m.m1.get_status(0)['holding_still'])
+
+    def test_after_the_home_and_in_the_print_it_is_as_before(self):
+        # holding_still in a running print would keep PAUSE from pausing
+        for closed_by in ('poll', 'heat wait'):
+            m = self.started()
+            m.m1.start_mark.variables['phase'] = 'home'
+            if closed_by == 'poll':
+                m.poll()
+            else:
+                m.heaters.heaters['heater_bed'].temp = 60.
+                m.run('MACHINE_HEAT_WAIT', HEATER='heater_bed', MINIMUM=50)
+            for phase in ('home', 'mesh', ''):
+                m.m1.start_mark.variables['phase'] = phase
+                m.lift()
+                m.detector.present = True
+                self.assertIsNone(self.home(m), (closed_by, phase))
+                self.assertFalse(m.m1.get_status(0)['holding_still'],
+                                 (closed_by, phase))
+
+    def test_the_next_print_starts_clean(self):
+        m = self.started()
+        m.lift()
+        m.detector.present = True
+        m.printer.handlers['virtual_sdcard:reset_file']()
+        self.assertFalse(m.m1.get_status(0)['holding_still'])
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertIsNone(self.home(m))
+
+    def test_lifted_between_two_looks_of_the_gate(self):
+        # Off and on again within half a second, with the yes in between
+        m = Machine(settle_time=1., gate_timeout=60.)
+        m.start_print()
+        m.detector.present = False
+        m.reactor.schedule(2., lambda: setattr(m.detector, 'present', True))
+        ids = []
+
+        def yes_lift_and_back():
+            ids.append(m.gate()['confirm_id'])
+            m.yes()
+            m.lift()
+            with self.assertRaises(CommandError) as e:
+                m.yes(ids[0])
+            self.assertIn('Fit the build plate', str(e.exception))
+            m.detector.present = True
+        m.reactor.schedule(10., yes_lift_and_back)
+        m.reactor.schedule(15., lambda: ids.append(m.gate()['confirm_id']))
+        with self.assertRaises(CommandError):
+            m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertTrue(ids[0] and ids[1])
+        self.assertNotEqual(ids[0], ids[1])
+        self.assertEqual(m.heat_and_motion(), ([0., 0.], []))
+
+
 class TestWhatRunsWhileWaiting(unittest.TestCase):
     def test_commands(self):
         runs = m1_machine.runs_while_waiting
@@ -1401,6 +1519,94 @@ class TestHeatWait(unittest.TestCase):
               REHOME='_PRINT_START_REHOME_Z')
         self.assertEqual(len(homed_at), 1)
         self.assertGreaterEqual(homed_at[0], 125.)
+
+    def reheat_after_the_yes(self, **cfg):
+        """The plate was refitted and somebody said yes: the hot end, cold,
+        gets 1 C warmer a second."""
+        m = Machine(**dict({'settle_time': 3., 'gate_timeout': 600.}, **cfg))
+        hotend = m.heaters.heaters['extruder']
+        hotend.temp, hotend.target = 30., 130.
+        m.heaters.heaters['heater_bed'].target = 60.
+
+        def warm():
+            if hotend.target >= 130. and hotend.temp < 130.:
+                hotend.temp += 1.
+            m.reactor.schedule(1., warm)
+        warm()
+        m.reactor.schedule(5., lambda: m.lift(back_after=5.))
+        asked = []
+        m.yes_when_asked(asked)
+        return m, asked
+
+    def wait_for_bed(self, m):
+        m.run('MACHINE_HEAT_WAIT', HEATER='heater_bed', MINIMUM=59,
+              REHOME='_PRINT_START_REHOME_Z')
+
+    def test_plate_lifted_again_while_the_hot_end_warms_up(self):
+        # However short: one second, and less than the time between two looks
+        for off_for in (1., 0.1):
+            m, asked = self.reheat_after_the_yes()
+            m.reactor.schedule(40., lambda: m.lift(back_after=off_for))
+            seen = []
+            m.reactor.schedule(43., lambda: seen.append(m.heat_and_motion()))
+            with self.assertRaises(CommandError) as e:
+                self.wait_for_bed(m)
+            self.assertIn('nobody confirmed', str(e.exception))
+            self.assertEqual(len(asked), 1)
+            # cold again at once, no Z home, and no parking at the end
+            self.assertEqual(seen, [([0., 0.], [])])
+            self.assertEqual(m.heat_and_motion(), ([0., 0.], []))
+            self.assertTrue(m.m1.get_status(0)['holding_still'])
+
+    def test_and_a_second_yes_goes_on(self):
+        m, asked = self.reheat_after_the_yes()
+        bed = m.heaters.heaters['heater_bed']
+        m.reactor.schedule(40., lambda: m.lift(back_after=1.))
+        m.reactor.schedule(42., lambda: m.yes_when_asked(asked))
+        homed = []
+        run = m.gcode.run_script_from_command
+
+        def spy(script):
+            if script == '_PRINT_START_REHOME_Z':
+                homed.append(m.reactor.now)
+                bed.temp = 60.
+            run(script)
+        m.gcode.run_script_from_command = spy
+        self.wait_for_bed(m)
+        self.assertEqual(len(asked), 2)
+        self.assertNotEqual(asked[0][1]['confirm_id'],
+                            asked[1][1]['confirm_id'])
+        self.assertEqual(len(homed), 1)
+        self.assertGreater(homed[0], asked[1][0])
+        self.assertFalse(m.m1.get_status(0)['holding_still'])
+
+    def test_column_unlocked_and_locked_while_it_warms_up(self):
+        # z_power turns the bed off with it, which outlasts the moment
+        m, asked = self.reheat_after_the_yes()
+        m.reactor.schedule(40.1, lambda: setattr(
+            m.heaters.heaters['heater_bed'], 'target', 0.))
+        with self.assertRaises(CommandError):
+            self.wait_for_bed(m)
+        self.assertNotIn('_PRINT_START_REHOME_Z', m.gcode.scripts)
+
+    def test_plate_lifted_on_the_way_to_the_z_home(self):
+        # After the last look and before the Z move
+        m, asked = self.reheat_after_the_yes()
+        moves = []
+
+        def home(script):
+            if script == '_PRINT_START_REHOME_Z':
+                m.lift()
+                m.detector.present = True
+                move = FakeHomingMove(True)
+                m.printer.handlers['homing:homing_move_begin'](move)
+                moves.append(move.aborted)
+                raise CommandError("Homing aborted: %s" % (move.aborted,))
+        m.gcode.run_script_from_command = home
+        with self.assertRaises(CommandError):
+            self.wait_for_bed(m)
+        self.assertIn('lifted after the answer', moves[0])
+        self.assertTrue(m.m1.get_status(0)['holding_still'])
 
     def test_toolhead_taken_off_with_the_plate_ends_the_start(self):
         m, bed = self.pull_during_rehome_wait()
