@@ -12,16 +12,17 @@ CANCEL_COMMANDS = ('CANCEL_PRINT', 'CANCEL_AND_CLOSE')
 # Heater commands and the parameter that carries the target (left out is 0)
 HEATER_COMMANDS = {'M104': 'S', 'M109': 'S', 'M140': 'S', 'M190': 'S',
                    'SET_HEATER_TEMPERATURE': 'TARGET'}
+START_STOPPED_MSG = "Print start stopped: heaters off was asked for."
 RESUME_STOPPED_MSG = ("Resume stopped: a cancel or heaters off was asked for."
                       " The print is still paused.")
 
 def asks_to_stop(commands):
-    """Whether a script, as GCodeDispatch.parse_script() reads it, is a
-    cancel, or turns heat off and sets no heater target."""
+    """What a script, as GCodeDispatch.parse_script() reads it, asks for:
+    'cancel', 'off' (it turns heat off and sets no heater target) or None."""
     off = heat = False
     for cmd, params in commands:
         if cmd in CANCEL_COMMANDS:
-            return True
+            return 'cancel'
         if cmd == 'TURN_OFF_HEATERS':
             off = True
         elif cmd in HEATER_COMMANDS:
@@ -33,7 +34,7 @@ def asks_to_stop(commands):
                 heat = True
             else:
                 off = True
-    return off and not heat
+    return 'off' if off and not heat else None
 
 class PauseResume:
     def __init__(self, config):
@@ -44,8 +45,8 @@ class PauseResume:
         self.is_paused = False
         self.sd_paused = False
         self.pause_command_sent = False
-        # The greenlets of the stop requests that have arrived and not yet
-        # run, see stop_wanted()
+        # The stop requests that have arrived and not yet run, each as
+        # (greenlet, 'cancel' or 'off'), see stop_wanted()
         self.stop_requests = []
         self.gcode.register_client_script_watch(self._watch_client_script)
         self.gcode.register_command("_RESUME_STOP_CHECK",
@@ -92,22 +93,33 @@ class PauseResume:
     # off waits behind it.  Such a request is counted as it arrives; the
     # resume looks at the count before it heats or moves, and gives way.
     @contextlib.contextmanager
-    def stop_wanted(self):
-        me = greenlet.getcurrent()
-        self.stop_requests.append(me)
+    def stop_wanted(self, kind='cancel'):
+        entry = (greenlet.getcurrent(), kind)
+        self.stop_requests.append(entry)
         try:
             yield
         finally:
-            self.stop_requests.remove(me)
+            self.stop_requests.remove(entry)
     def _watch_client_script(self, script):
-        if asks_to_stop(self.gcode.parse_script(script)):
-            return self.stop_wanted()
+        kind = asks_to_stop(self.gcode.parse_script(script))
+        if kind is not None:
+            return self.stop_wanted(kind)
         return contextlib.nullcontext()
-    def check_resume_stop(self, absolute=False):
-        # Only a paused print: a print start has its own way to be stopped.
-        # A request's own script is not stopped by itself.
+    def _waiting_stops(self):
+        # A request's own script is not stopped by itself
         me = greenlet.getcurrent()
-        if not self.is_paused or all(g is me for g in self.stop_requests):
+        return [kind for g, kind in self.stop_requests if g is not me]
+    def check_heat_stop(self):
+        # For a heat wait, which is a resume's if the print is paused and
+        # otherwise a print start's.  A cancel has its own way to stop a
+        # print start; heaters off ends it here, with every heater off.
+        if self.is_paused:
+            self.check_resume_stop()
+        elif 'off' in self._waiting_stops():
+            self.gcode.run_script_from_command("TURN_OFF_HEATERS")
+            raise self.gcode.error(START_STOPPED_MSG)
+    def check_resume_stop(self, absolute=False):
+        if not self.is_paused or not self._waiting_stops():
             return
         # Off as in any pause.  absolute: the un-retract has left G91 on.
         self.gcode.run_script_from_command(

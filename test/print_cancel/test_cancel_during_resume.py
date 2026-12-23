@@ -123,6 +123,8 @@ class ResumeHarness(Harness):
         ph = object.__new__(heaters.PrinterHeaters)
         ph.printer = p
         ph.heaters = {'heater_bed': self.bed, 'extruder': self.hotend}
+        ph.available_heaters = sorted(ph.heaters)
+        ph.available_sensors, ph.available_monitors = [], []
         p.objects['heaters'] = ph
         p.objects['heater_bed'] = self.bed
         p.objects['extruder'] = self.hotend
@@ -136,6 +138,7 @@ class ResumeHarness(Harness):
         m1.heaters, m1.batch, m1.heat_timeout = ph, False, 900.
         m1.conditions = lambda eventtime: dict(self.conditions)
         g.register_command('MACHINE_HEAT_WAIT', m1.cmd_MACHINE_HEAT_WAIT)
+        self.m1 = m1
         g.register_command('TURN_OFF_HEATERS', ph.cmd_TURN_OFF_HEATERS)
         self._stub('M140', lambda gcmd: self.bed.set_temp(
             gcmd.get_float('S', 0.)))
@@ -172,6 +175,52 @@ class ResumeHarness(Harness):
             with self.gcode.get_mutex():
                 self.gcode._process_commands([line], origin='pty')
         return send
+
+    def run_print_start(self, request, delay=0.3, heat_after=SLOW_HEAT,
+                        wait_args=''):
+        """Print a file whose start heats bed then hot end, as PRINT_START
+        does, and send `request` `delay` seconds into it."""
+        self._add_macro('_START', {'abortable': 'True', 'gcode': '\n'.join([
+            'M140 S60',
+            'MACHINE_HEAT_WAIT HEATER=heater_bed MINIMUM=59' + wait_args,
+            'M104 S210',
+            'MACHINE_HEAT_WAIT HEATER=extruder MINIMUM=209',
+            'STEP NAME=started'])})
+        self.gcode._build_status_commands()
+        with open(os.path.join(self.sddir, 't.gcode'), 'w') as f:
+            f.write('_START\n')
+        self.took, failures = [], []
+
+        def send(eventtime):
+            sent = self.reactor.monotonic()
+            try:
+                request()
+            except Exception as e:
+                failures.append(repr(e))
+            self.took.append(self.reactor.monotonic() - sent)
+
+        def main(eventtime):
+            try:
+                self.gcode.run_script('SDCARD_PRINT_FILE FILENAME=t.gcode')
+                start = self.reactor.monotonic()
+                self.bed.arrives_at = self.hotend.arrives_at = \
+                    start + heat_after
+                self.reactor.register_callback(send, start + delay)
+                while self.vsd.work_timer is not None or not self.took:
+                    if self.reactor.monotonic() > start + 15.:
+                        raise RuntimeError('timed out')
+                    self.reactor.pause(self.reactor.monotonic() + 0.02)
+            except Exception as e:
+                failures.append(repr(e))
+            finally:
+                self.reactor.end()
+
+        self.reactor.register_callback(main)
+        self.reactor.run()
+        self.reactor.finalize()
+        shutil.rmtree(self.sddir, ignore_errors=True)
+        if failures or self.printer.shutdown_msgs:
+            raise RuntimeError(failures + self.printer.shutdown_msgs)
 
     def run_resume(self, request=None, delay=0.3, heat_after=SLOW_HEAT,
                    resume=None, again=False):
@@ -462,6 +511,52 @@ class Unchanged(ResumeCase):
         self.assertEqual(h.pause_resume.stop_requests, [])
 
 
+class HeatersOffDuringPrintStart(unittest.TestCase):
+    def assert_start_ended(self, h):
+        self.assertLess(h.took[0], GIVES_WAY)
+        self.assertNotIn('STEP NAME=started', h.sent)
+        self.assertEqual((h.bed.target, h.hotend.target), (0., 0.))
+        self.assertEqual(h.print_stats.state, 'error')
+        self.assertIn('!! ' + pause_resume.START_STOPPED_MSG, h.output)
+        self.assertEqual(h.pause_resume.stop_requests, [])
+
+    def test_heaters_off_ends_the_print_start(self):
+        for line in ('TURN_OFF_HEATERS', 'M104 S0', 'M140 S0'):
+            h = ResumeHarness()
+            h.run_print_start(h.script(line))
+            self.assert_start_ended(h)
+            self.assertNotIn('M104 S210', h.sent, line)
+
+    def test_heaters_off_as_the_bed_arrives(self):
+        h = ResumeHarness()
+        h.run_print_start(h.script('M104 S0'), heat_after=0.5)
+        self.assert_start_ended(h)
+        self.assertNotIn('M104 S210', h.sent)
+
+    def test_heaters_off_while_waiting_for_the_plate(self):
+        h = ResumeHarness()
+        h.conditions['plate'] = 'absent'
+        h.m1._z_known = lambda eventtime: True
+        h.m1._run_led = lambda name: None
+        h.m1.settle_time, h.m1.gate_timeout, h.m1.poll_time = 0., 0., 0.1
+        h.run_print_start(h.script('TURN_OFF_HEATERS'),
+                          wait_args=' REHOME=_REHOME')
+        self.assert_start_ended(h)
+
+    def test_cancel_stops_a_print_start_as_before(self):
+        h = ResumeHarness()
+        h.run_print_start(h.cancel)
+        self.assertEqual(h.print_stats.state, 'cancelled')
+        self.assertNotIn('!! ' + pause_resume.START_STOPPED_MSG, h.output)
+        self.assertNotIn('STEP NAME=started', h.sent)
+
+    def test_a_script_that_heats_leaves_the_print_start_running(self):
+        h = ResumeHarness()
+        h.run_print_start(h.script('M104 S0\nM104 S200'), heat_after=0.5)
+        self.assertIn('STEP NAME=started', h.sent)
+        self.assertEqual(h.print_stats.state, 'complete')
+
+
 class WhatAsksToStop(unittest.TestCase):
     def test_scripts(self):
         h = ResumeHarness()
@@ -476,14 +571,14 @@ class WhatAsksToStop(unittest.TestCase):
                 'set_heater_temperature heater=extruder target=0',
                 'SET_HEATER_TEMPERATURE HEATER=heater_bed',
                 'M104 S0\nM140 S0\n\nM107', 'M140 S0\nG1 X1'):
-            self.assertTrue(stops(script), script)
+            self.assertIn(stops(script), ('cancel', 'off'), script)
         for script in (
                 '', '; CANCEL_PRINT', 'M117 CANCEL_PRINT', 'M107', 'M106 S0',
                 'M104 S200', 'M104 S0\nM104 S200', 'TURN_OFF_HEATERS\nM140 S60',
                 'SET_HEATER_TEMPERATURE HEATER=extruder TARGET=200',
                 'SET_HEATER_TEMPERATURE HEATER="bad', 'M104 S', 'RESUME',
                 'PAUSE', 'G28'):
-            self.assertFalse(stops(script), script)
+            self.assertIsNone(stops(script), script)
 
 
 if __name__ == '__main__':

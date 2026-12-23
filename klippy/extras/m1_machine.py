@@ -849,10 +849,11 @@ class M1Machine:
         start = eventtime = self.reactor.monotonic()
         want = heater.get_temp(eventtime)[1]
         pause_resume = self.printer.lookup_object('pause_resume', None)
-        check_stop = getattr(pause_resume, 'check_resume_stop', None)
+        check_stop = getattr(pause_resume, 'check_heat_stop', None)
         while not self.printer.is_shutdown():
-            # KAN-13158: before "reached", so a resume gives way to a cancel
-            # or heaters off that arrived during the last second too
+            # KAN-13158: before "reached", so a request that arrived during
+            # the last second counts too: a resume gives way to a cancel or
+            # heaters off, a print start ends on heaters off
             if check_stop is not None:
                 check_stop()
             temp, target = heater.get_temp(eventtime)
@@ -899,9 +900,14 @@ class M1Machine:
         start = eventtime = self.reactor.monotonic()
         met_since = None
         shown = None
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        check_stop = getattr(pause_resume, 'check_heat_stop', None)
         while True:
             if self.printer.is_shutdown():
                 raise gcmd.error("Shutdown while waiting for the plate")
+            # Heaters off also here, so the plate going back heats nothing
+            if check_stop is not None:
+                check_stop()
             if check_abort is not None:
                 check_abort()
             c = self.conditions(eventtime)
