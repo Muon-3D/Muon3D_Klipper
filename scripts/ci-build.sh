@@ -373,6 +373,8 @@ finish_test heatsink_print_floor "Test heatsink fan print floor"
 # webhook from a second greenlet, which is the whole of the case.
 start_test print_cancel "Test cancel during PRINT_START"
 $PYTHON test/print_cancel/test_cancel_during_print_start.py
+# KAN-13311: a paused print keeps its file until resumed or cancelled.
+$PYTHON test/print_cancel/test_no_start_while_paused.py
 finish_test print_cancel "Test cancel during PRINT_START"
 
 # MUON: an error in CUT_FILAMENT's cutter sequence re-enables contact_guard
