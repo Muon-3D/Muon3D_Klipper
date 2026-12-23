@@ -110,6 +110,9 @@ class VirtualSD:
             return 0.
     def is_active(self):
         return self.work_timer is not None
+    def is_file_paused(self):
+        return (self.current_file is not None
+                and self.print_stats.state == 'paused')
     def do_pause(self):
         if self.work_timer is not None:
             self.must_pause_work = True

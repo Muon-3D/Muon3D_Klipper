@@ -137,6 +137,33 @@ class NoStartWhilePaused(unittest.TestCase):
 
         h.drive(scenario)
 
+    def check_cancel_frees_the_printer(self, pause):
+        h = PausedHarness()
+
+        def scenario():
+            h.script('SDCARD_PRINT_FILE FILENAME=t.gcode')
+            h.wait(lambda: 'slow:start' in h.log)
+            h.script(pause)
+            h.wait(lambda: h.vsd.work_timer is None)
+            self.assertEqual(h.print_stats.state, 'paused')
+            current = h.vsd.current_file
+            h.script('CANCEL_PRINT')
+            self.assertEqual(h.print_stats.state, 'cancelled')
+            self.assertIsNone(h.vsd.current_file)
+            self.assertTrue(current.closed)
+            self.assertFalse(h.pause_resume.is_paused)
+            self.assertEqual(h.log.count('PRINT_END'), 1)
+            h.script('SDCARD_PRINT_FILE FILENAME=other.gcode')
+            h.wait(lambda: h.print_stats.state == 'complete')
+
+        h.drive(scenario)
+
+    def test_cancel_after_m25_frees_the_printer(self):
+        self.check_cancel_frees_the_printer('M25')
+
+    def test_cancel_after_pause_frees_the_printer(self):
+        self.check_cancel_frees_the_printer('PAUSE')
+
     def test_f_busy_while_printing_and_free_when_idle(self):
         h = PausedHarness()
 

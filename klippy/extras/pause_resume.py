@@ -104,8 +104,11 @@ class PauseResume:
     def cmd_CANCEL_PRINT(self, gcmd):
         # A cancel_pending print has already stopped its work timer, so
         # is_sd_active() is False for it, but its file is still open.
+        # M25 pauses the file without setting sd_paused: print_stats shows it.
         if (self.is_sd_active() or self.sd_paused
-                or (self.v_sd is not None and self.v_sd.is_cancel_pending())):
+                or (self.v_sd is not None
+                    and (self.v_sd.is_cancel_pending()
+                         or self.v_sd.is_file_paused()))):
             self.v_sd.do_cancel()
         else:
             gcmd.respond_info("action:cancel")
