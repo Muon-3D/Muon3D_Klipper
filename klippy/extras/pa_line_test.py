@@ -333,24 +333,19 @@ def log_name(record):
     return '%s_%s_%s.json.gz' % (stamp, record['material'], record['kind'])
 
 
-def write_log(log_dir, log_keep, record, samples, moves):
+def write_data(log_dir, log_keep, record, samples, moves):
+    """The raw samples and moves of one attempt; returns the file's name."""
     os.makedirs(log_dir, exist_ok=True)
-    name = None
-    if samples is not None:
-        name = log_name(record)
-        body = dict(record)
-        t0 = record.get('t0') or 0.
-        body['samples'] = [[round(t - t0, 5), c] for t, c in samples]
-        body['moves'] = [[round(m[0] - t0, 5), round(m[1], 5),
-                          round(m[2], 5), round(m[3], 3)] for m in moves]
-        path = os.path.join(log_dir, name)
-        with gzip.open(path + '.tmp', 'wt') as f:
-            json.dump(body, f)
-        os.replace(path + '.tmp', path)
-    line = dict(record)
-    line['file'] = name
-    with open(os.path.join(log_dir, 'index.jsonl'), 'a') as f:
-        f.write(json.dumps(line) + '\n')
+    name = log_name(record)
+    body = dict(record)
+    t0 = record.get('t0') or 0.
+    body['samples'] = [[round(t - t0, 5), c] for t, c in samples]
+    body['moves'] = [[round(m[0] - t0, 5), round(m[1], 5),
+                      round(m[2], 5), round(m[3], 3)] for m in moves]
+    path = os.path.join(log_dir, name)
+    with gzip.open(path + '.tmp', 'wt') as f:
+        json.dump(body, f)
+    os.replace(path + '.tmp', path)
     files = sorted(x for x in os.listdir(log_dir) if x.endswith('.json.gz'))
     for old in files[:-log_keep]:
         try:
@@ -360,9 +355,17 @@ def write_log(log_dir, log_keep, record, samples, moves):
     return name
 
 
+def write_index(log_dir, record):
+    """One line per attempt.  Only Klipper's process writes it, after the PA
+    is decided, so it says what was used."""
+    os.makedirs(log_dir, exist_ok=True)
+    with open(os.path.join(log_dir, 'index.jsonl'), 'a') as f:
+        f.write(json.dumps(record) + '\n')
+
+
 def run_job(job):
-    """The child's work: analyse, decide, write the log; returns the record.
-    A record that already has a result is only logged."""
+    """The child's work: analyse, decide, write the data file; returns the
+    record.  A record that already has a result is not analysed."""
     record, samples, moves = job['record'], job['samples'], job['moves']
     measured = None
     if 'result' not in record:
@@ -385,9 +388,11 @@ def run_job(job):
                               chosen_mean=chosen['mean'])
     use, why = choose_pa(job, measured)
     record.update(pa_used=use, pa_source=why)
+    record['file'] = None
     try:
-        record['file'] = write_log(job['log_dir'], job['log_keep'], record,
-                                   samples, moves)
+        if samples is not None:
+            record['file'] = write_data(job['log_dir'], job['log_keep'],
+                                        record, samples, moves)
     except Exception as e:
         record.update(file=None, log_error=str(e))
     return record
@@ -573,6 +578,17 @@ class PALineTest:
         return self.stop_requested or (v_sd is not None
                                        and v_sd.is_cancel_pending())
 
+    def _drop_partial_logs(self):
+        # A child killed while writing leaves its .tmp file behind.
+        if self.children:
+            return
+        try:
+            for name in os.listdir(self.log_dir):
+                if name.endswith('.json.gz.tmp'):
+                    os.remove(os.path.join(self.log_dir, name))
+        except OSError:
+            pass
+
     def _set_pa(self, gcmd, pa):
         self.printer.lookup_object('gcode').run_script_from_command(
             'SET_PRESSURE_ADVANCE ADVANCE=%.4f' % (pa,))
@@ -610,6 +626,7 @@ class PALineTest:
     def _begin(self, gcmd):
         self.stop_requested = False
         self.seq += 1
+        self._drop_partial_logs()
         material = gcmd.get('MATERIAL', 'UNKNOWN').strip().upper() or 'UNKNOWN'
         default_pa = gcmd.get_float('DEFAULT_PA', None, minval=0.)
         mode = gcmd.get('MODE', self.mode).lower()
@@ -811,6 +828,7 @@ class PALineTest:
         if use is not None:
             self._set_pa(gcmd, use)
         record.update(pa_used=use, pa_source=why)
+        self._log_line(record)
         self._report(gcmd, record)
 
     def _background(self, gcmd, job, child, seq):
@@ -834,6 +852,7 @@ class PALineTest:
                     return reactor.NEVER
                 try:
                     record = child.result()
+                    self._log_line(record)
                     self._report(gcmd, record, seq)
                 except Exception as e:
                     self._give_up(gcmd, job, str(e), False, seq)
@@ -876,18 +895,17 @@ class PALineTest:
         if set_pa and use is not None:
             self._set_pa(gcmd, use)
         record.update(pa_used=use, pa_source=why)
-        try:
-            os.remove(os.path.join(job['log_dir'],
-                                   log_name(record) + '.tmp'))
-        except OSError:
-            pass
+        # The child may have written the data file before it was stopped.
+        name = log_name(record)
+        have = os.path.exists(os.path.join(job['log_dir'], name))
+        record['file'] = name if have else None
         self._log_line(record)
         self._report(gcmd, record, seq)
 
     def _log_line(self, record):
+        record.setdefault('file', None)
         try:
-            record['file'] = write_log(self.log_dir, self.log_keep, record,
-                                       None, None)
+            write_index(self.log_dir, record)
         except Exception:
             logging.exception("pa_line_test: could not write the log")
 

@@ -273,6 +273,7 @@ def decide(opts, material, measured, default_pa=0.06, mode=None):
         pa.analyse = lambda *a: ([], chosen)
         try:
             rec = pa.run_job(job)
+            pa.write_index(tmp, rec)
         finally:
             pa.analyse = real
         printer.scripts.append('SET_PRESSURE_ADVANCE ADVANCE=%.4f'
@@ -636,6 +637,61 @@ def test_cancel_ends_the_wait():
     printer, t, end, idx = during_wait(cancel)
     assert printer.scripts[-1] == DEFAULT
     assert 'cancel or pause' in idx[0]['reason'], idx
+
+
+def real_child():
+    return python_child(pa.CHILD_BOOT) + [os.path.abspath(SRC)]
+
+
+def test_child_matches_in_process_analysis():
+    for name in ('petg_free_t24_purge2', 'asa_bed_b7_P5', 'petg_bed_b5_P3',
+                 'asa_bed_b8_L10a'):
+        samples, moves, pdir, floor = fixture(name)
+        segs, chosen = pa.analyse(samples, moves, AREA, pdir, floor,
+                                  pa.DEFAULT_CFG)
+        want = (None if chosen is None
+                else round(min(max(chosen['lag'], .005), .15), 4))
+        tmp = tempfile.mkdtemp()
+        child = pa.Child(real_child(), {
+            'record': {'time': 0., 'material': 'PETG', 'kind': 'bed'},
+            'samples': samples, 'moves': moves, 'area': AREA,
+            'press_dir': pdir, 'floor': floor, 'cfg': pa.DEFAULT_CFG,
+            'factor': 1., 'pa_min': .005, 'pa_max': .15, 'apply': False,
+            'no_apply': False, 'default_pa': .06, 'pa_before': .07,
+            'log_dir': tmp, 'log_keep': 5})
+        try:
+            child.proc.wait(60.)
+            rec = child.result()
+        finally:
+            child.close()
+            shutil.rmtree(tmp)
+        assert rec['segments'] == json.loads(json.dumps(segs)), name
+        assert rec.get('measured_pa') == want, (name, rec, want)
+
+
+def test_one_line_when_stopped_after_the_data_file():
+    # The child does its whole job, then does not exit.
+    code = ('import runpy, sys, time; '
+            'runpy.run_path(sys.argv[1], run_name="__main__"); time.sleep(60)')
+
+    def setup(t, printer):
+        t.child_cmd = python_child(code) + [os.path.abspath(SRC)]
+        t.wait_limit = 4.
+    printer, t, end, idx, files = e2e(mode='apply', setup=setup)
+    assert len(idx) == 1, idx
+    assert idx[0]['pa_source'] == 'default' and idx[0]['pa_used'] == 0.062
+    assert idx[0]['file'] and idx[0]['file'] in files, (idx, files)
+
+
+def test_partial_logs_are_dropped_at_the_next_test():
+    seen = {}
+
+    def setup(t, printer):
+        path = os.path.join(t.log_dir, 'x.json.gz.tmp')
+        open(path, 'w').close()
+        seen['path'] = path
+    printer, t, end, idx, files = e2e(setup=setup)
+    assert 'x.json.gz.tmp' not in files, files
 
 
 def test_child_gets_no_inherited_descriptors():
