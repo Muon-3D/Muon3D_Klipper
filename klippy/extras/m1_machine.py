@@ -938,11 +938,11 @@ class M1Machine:
     def _gate_message(self):
         """The wait in one plain sentence or two."""
         g = self.gate
-        name = os.path.basename(g['file']) or "the print"
+        name = os.path.basename(g['file']) or "The print"
         if g['state'] == 'confirm':
-            return ("Everything is in place. %s Start %s or cancel it."
+            return ("Everything is in place. %s %s waits for an answer."
                     % (QUESTION, name))
-        return "Waiting to start %s: %s" % (
+        return "%s waits to start: %s" % (
             name, "; ".join(checklist_lines(g['missing'])) or "one moment")
 
     def _show_waiting(self):
