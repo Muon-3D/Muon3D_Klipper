@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Cancel, or heaters off, while RESUME is waiting for a reheat (KAN-13158).
+"""Cancel, or heaters off, while RESUME is reheating (KAN-13158).
 
-RESUME holds the gcode mutex while MACHINE_HEAT_WAIT waits for the bed and
-then the hot end, so a CANCEL_PRINT or TURN_OFF_HEATERS sent meanwhile is
-queued behind it.  These tests drive klippy's real reactor, gcode dispatcher,
-gcode_macro, virtual_sdcard, pause_resume and TURN_OFF_HEATERS, the real M1
-RESUME and CANCEL_PRINT macros from core/M1/macros/print.cfg, and the real
-m1_machine heat wait.  The heaters are stubs that reach temperature when the
-test says so.
+RESUME holds the gcode mutex while it waits for the bed and then the hot end,
+so a CANCEL_PRINT or TURN_OFF_HEATERS sent meanwhile is queued behind it.
+pause_resume counts such a request as it arrives, and the resume gives way
+before it heats or moves.  These tests drive klippy's real reactor, gcode
+dispatcher, gcode_macro, virtual_sdcard, pause_resume and TURN_OFF_HEATERS,
+the real M1 macros read from core/M1, and the real m1_machine heat wait.  The
+heaters are stubs that reach temperature when the test says so.
 
-    python3 -m pytest test/print_cancel/test_cancel_during_resume.py
+    python3 test/print_cancel/test_cancel_during_resume.py
 """
 import os
 import select
@@ -18,8 +18,6 @@ import sys
 import time
 import types
 import unittest
-
-import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -34,25 +32,47 @@ if sys.platform == 'win32':
 
 from test_cancel_during_print_start import (  # noqa: E402
     Harness, M1_PRINT_CFG, read_macro_section)
-from extras import heaters, m1_machine  # noqa: E402
+from extras import heaters, m1_machine, pause_resume  # noqa: E402
 
+MACROS_DIR = os.path.dirname(M1_PRINT_CFG)
 BED_TARGET, HOTEND_TARGET = 60., 210.
-# Seconds after RESUME that the stub heaters reach temperature
+# Seconds after RESUME that the stub heaters reach temperature, and by which
+# a stopped resume must have given way (the wait looks once a second)
 SLOW_HEAT = 3.
+GIVES_WAY = 1.5
 
 READY = {'column': 'locked', 'bed_power': 'ready', 'plate': 'present',
          'toolhead': 'connected', 'hotend': 'ntc', 'filament': 'present',
          'fan_fault': False}
 
-RESUME_MACROS = ('RESUME', '_RESUME_RESTORE_BED', '_RESUME_RESTORE_HOTEND',
-                 '_RESUME_UNRETRACT', '_RESUME_RESTORE_FAN')
+MACROS = (
+    ('print.cfg', ('RESUME', '_RESUME_RESTORE_BED', '_RESUME_RESTORE_HOTEND',
+                   '_RESUME_UNRETRACT', '_RESUME_RESTORE_FAN')),
+    ('bed.cfg', ('_BED_RESUME_NOW',)),
+    ('filament.cfg', ('_CANCEL_M600',)),
+    ('homing.cfg', ('CANCEL_AND_CLOSE',)),
+)
+
+# What a resume that reheats both heaters sends after the waits
+MOVE_BACK = ('RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1'
+             ' MOVE_SPEED=50.0000')
+NORMAL_RESUME = [
+    '_HOTEND_FAN_GUARD WHAT=Resume', 'MACHINE_REQUIRE ACTION=resume WAIT=3', 'LED_PRINTING',
+    'M140 S60.0', 'M104 S210.0',
+    'G91', 'G1 E1.0 F2100', 'M107', 'MACHINE_RESUMED', MOVE_BACK,
+    'STEP NAME=after_resume']
 
 
 class Heater:
     def __init__(self):
         self.temp, self.target = 25., 0.
+        # From then on it is at whatever target it has
+        self.arrives_at = None
 
     def get_temp(self, eventtime):
+        if self.target and self.arrives_at is not None \
+                and eventtime >= self.arrives_at:
+            self.temp = self.target
         return self.temp, self.target
 
     def set_temp(self, target):
@@ -75,10 +95,26 @@ class ResumeHarness(Harness):
     """A paused print on an M1 whose heaters went off during the pause."""
 
     def __init__(self):
-        macros = {name: read_macro_section(M1_PRINT_CFG,
+        macros = {name: read_macro_section(os.path.join(MACROS_DIR, cfg),
                                            'gcode_macro ' + name)
-                  for name in RESUME_MACROS}
+                  for cfg, names in MACROS for name in names}
+        macros['_WRAPPER'] = {'gcode': 'RESUME\nSTEP NAME=wrapper_after'}
+        # Commands as they ran, and per command what to do while it runs
+        self.sent = []
+        self.during = {}
+        self.conditions = dict(READY)
+        self.resume_error = None
         Harness.__init__(self, macros)
+
+    def _stub(self, name, action=None):
+        def cmd(gcmd):
+            self.sent.append(gcmd.get_commandline())
+            if action is not None:
+                action(gcmd)
+            hook = self.during.pop(name, None)
+            if hook is not None:
+                hook()
+        self.gcode.register_command(name, cmd)
 
     def _register_test_commands(self):
         Harness._register_test_commands(self)
@@ -98,56 +134,82 @@ class ResumeHarness(Harness):
         m1 = object.__new__(m1_machine.M1Machine)
         m1.printer, m1.gcode, m1.reactor = p, g, self.reactor
         m1.heaters, m1.batch, m1.heat_timeout = ph, False, 900.
-        m1.conditions = lambda eventtime: dict(READY)
+        m1.conditions = lambda eventtime: dict(self.conditions)
         g.register_command('MACHINE_HEAT_WAIT', m1.cmd_MACHINE_HEAT_WAIT)
         g.register_command('TURN_OFF_HEATERS', ph.cmd_TURN_OFF_HEATERS)
-        g.register_command('M140', lambda gcmd: self.bed.set_temp(
-            gcmd.get_float('S')))
-        g.register_command('M104', lambda gcmd: self.hotend.set_temp(
-            gcmd.get_float('S')))
-        g.register_command('RESTORE_GCODE_STATE',
-                           lambda gcmd: self.log.append('move_back'))
-        for name in ('SAVE_GCODE_STATE', 'MACHINE_REQUIRE', 'MACHINE_RESUMED',
-                     '_HOTEND_FAN_GUARD', 'LED_PRINTING', 'M106', 'M107',
-                     'G91'):
-            g.register_command(name, lambda gcmd: None)
+        self._stub('M140', lambda gcmd: self.bed.set_temp(
+            gcmd.get_float('S', 0.)))
+        self._stub('M104', lambda gcmd: self.hotend.set_temp(
+            gcmd.get_float('S', 0.)))
+        g.register_command(
+            'SET_HEATER_TEMPERATURE', lambda gcmd:
+            ph.heaters[gcmd.get('HEATER')].set_temp(
+                gcmd.get_float('TARGET', 0.)))
+        g.register_command('G1', None)
+        for name in ('G1', 'G90', 'G91', 'M106', 'M107', 'MACHINE_REQUIRE',
+                     'MACHINE_RESUMED', '_HOTEND_FAN_GUARD', 'LED_PRINTING',
+                     'RESPOND', 'RESTORE_GCODE_STATE', 'SAVE_GCODE_STATE'):
+            self._stub(name)
+
+    def _cmd_STEP(self, gcmd):
+        Harness._cmd_STEP(self, gcmd)
+        self.sent.append(gcmd.get_commandline())
 
     def _cmd_PRINT_END(self, gcmd):
         # The real one turns the heaters off
         Harness._cmd_PRINT_END(self, gcmd)
         self.gcode.run_script_from_command('TURN_OFF_HEATERS')
 
-    def resume_then(self, request=None, delay=0.3, heat_after=SLOW_HEAT):
-        """Pause a print, send RESUME, then `delay` seconds later `request`
-        ('cancel' or 'heaters_off') from its own greenlet, as a webhook
-        arrives.  Raises RuntimeError if the harness itself goes wrong."""
+    # The ways a request arrives
+    def cancel(self):
+        self.webhooks.endpoints['pause_resume/cancel'](None)
+
+    def script(self, text):
+        return lambda: self.gcode.run_client_script(text, 'webhooks')
+
+    def serial(self, line):
+        def send():
+            with self.gcode.get_mutex():
+                self.gcode._process_commands([line], origin='pty')
+        return send
+
+    def run_resume(self, request=None, delay=0.3, heat_after=SLOW_HEAT,
+                   resume=None, again=False):
+        """Pause a print, resume it, and `delay` seconds later send `request`
+        from its own greenlet.  again: once all that has ended, resume once
+        more.  Raises RuntimeError if the harness itself goes wrong."""
         with open(os.path.join(self.sddir, 't.gcode'), 'w') as f:
             f.write('STEP NAME=a\nPAUSE\nSTEP NAME=after_resume\n')
-        self.request_took = None
-        self.at_return = None
-        resume_done = []
+        if resume is None:
+            def resume():
+                self.webhooks.endpoints['pause_resume/resume'](None)
+        requests = request if isinstance(request, list) else (
+            [] if request is None else [request])
+        self.took, self.at_return = [], []
+        resumes_done = []
         failures = []
 
         def send_resume(eventtime):
             try:
-                self.webhooks.endpoints['pause_resume/resume'](None)
-            except self.gcode.error:
-                # A resume that is stopped may report it this way
-                pass
+                resume()
+            except self.gcode.error as e:
+                self.resume_error = str(e)
             finally:
-                resume_done.append(True)
+                resumes_done.append(True)
 
-        def send_request(eventtime):
-            sent = self.reactor.monotonic()
-            if request == 'cancel':
-                self.webhooks.endpoints['pause_resume/cancel'](None)
-            else:
-                self.gcode.run_client_script('TURN_OFF_HEATERS', 'webhooks')
-            self.at_return = (self.bed.target, self.hotend.target)
-            self.request_took = self.reactor.monotonic() - sent
+        def send(req):
+            def cb(eventtime):
+                sent = self.reactor.monotonic()
+                try:
+                    req()
+                except Exception as e:
+                    failures.append(repr(e))
+                self.at_return.append((self.bed.target, self.hotend.target))
+                self.took.append(self.reactor.monotonic() - sent)
+            return cb
 
-        def heated(eventtime):
-            self.bed.temp, self.hotend.temp = BED_TARGET, HOTEND_TARGET
+        def heaters_arrive(at):
+            self.bed.arrives_at = self.hotend.arrives_at = at
 
         def wait_for(condition, what):
             deadline = self.reactor.monotonic() + 15.
@@ -161,15 +223,24 @@ class ResumeHarness(Harness):
                 self.gcode.run_script('SDCARD_PRINT_FILE FILENAME=t.gcode')
                 wait_for(lambda: self.pause_resume.is_paused
                          and self.vsd.work_timer is None, 'the pause')
+                del self.sent[:]
                 start = self.reactor.monotonic()
                 self.reactor.register_callback(send_resume)
-                self.reactor.register_callback(heated, start + heat_after)
-                if request is not None:
-                    self.reactor.register_callback(send_request,
-                                                   start + delay)
-                wait_for(lambda: resume_done and self.vsd.work_timer is None
-                         and (request is None
-                              or self.request_took is not None), 'the end')
+                heaters_arrive(start + heat_after)
+                for req in requests:
+                    self.reactor.register_callback(send(req), start + delay)
+                wait_for(lambda: resumes_done and self.vsd.work_timer is None
+                         and len(self.took) == len(requests), 'the end')
+                if again:
+                    del self.sent[:]
+                    self.first_error, self.resume_error = \
+                        self.resume_error, None
+                    start = self.reactor.monotonic()
+                    self.reactor.register_callback(send_resume)
+                    self.bed.temp = self.hotend.temp = 25.
+                    heaters_arrive(start + 0.5)
+                    wait_for(lambda: len(resumes_done) == 2
+                             and self.vsd.work_timer is None, 'the resume')
             except Exception as e:
                 failures.append(repr(e))
             finally:
@@ -183,45 +254,236 @@ class ResumeHarness(Harness):
             raise RuntimeError(failures + self.printer.shutdown_msgs)
 
 
-class CancelDuringResumeHeat(unittest.TestCase):
-    def test_a_resume_nobody_stops_reheats_and_moves_back(self):
+class ResumeCase(unittest.TestCase):
+    def assert_gave_way(self, h, move_back=False):
+        self.assertNotIn(MOVE_BACK, h.sent)
+        self.assertNotIn('STEP NAME=after_resume', h.sent)
+        self.assertNotIn('MACHINE_RESUMED', h.sent)
+        self.assertIn('Resume stopped', h.resume_error)
+        self.assertEqual(h.hotend.target, 0.)
+        self.assertEqual(h.pause_resume.stop_requests, [])
+
+    def assert_cancelled(self, h):
+        self.assert_gave_way(h)
+        self.assertLess(max(h.took), GIVES_WAY)
+        self.assertNotIn('G1 E1.0 F2100', h.sent)
+        self.assertEqual((h.bed.target, h.hotend.target), (0., 0.))
+        self.assertEqual(h.print_stats.state, 'cancelled')
+        self.assertEqual(h.log.count('PRINT_END'), 1)
+
+    def assert_left_paused(self, h, targets=(0., 0.)):
+        self.assert_gave_way(h)
+        self.assertNotIn('G1 E1.0 F2100', h.sent)
+        self.assertEqual((h.bed.target, h.hotend.target), targets)
+        self.assertTrue(h.pause_resume.is_paused)
+        self.assertEqual(h.print_stats.state, 'paused')
+
+
+class CancelDuringResume(ResumeCase):
+    def test_a_resume_nobody_stops_sends_what_it_always_did(self):
         h = ResumeHarness()
-        h.resume_then(heat_after=0.5)
+        h.run_resume(heat_after=0.5)
+        self.assertEqual(h.sent, NORMAL_RESUME)
+        self.assertIsNone(h.resume_error)
         self.assertEqual(h.errors(), [])
-        self.assertEqual(h.log, ['step:a', 'G1', 'move_back',
-                                 'step:after_resume'])
         self.assertEqual((h.bed.target, h.hotend.target),
                          (BED_TARGET, HOTEND_TARGET))
         self.assertEqual(h.print_stats.state, 'complete')
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError,
-                       reason="KAN-13158")
     def test_cancel_ends_the_heat_wait(self):
         h = ResumeHarness()
-        h.resume_then('cancel')
-        self.assertLess(h.request_took, 1.5)
-        self.assertNotIn('move_back', h.log)
-        self.assertEqual(h.at_return, (0., 0.))
-        self.assertEqual(h.print_stats.state, 'cancelled')
+        h.run_resume(h.cancel)
+        self.assert_cancelled(h)
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError,
-                       reason="KAN-13158")
+    def test_cancel_in_the_last_moment_of_the_wait(self):
+        # The heaters arrive before the wait next looks
+        h = ResumeHarness()
+        h.run_resume(h.cancel, heat_after=0.5)
+        self.assert_cancelled(h)
+
+    def test_cancel_pressed_twice(self):
+        h = ResumeHarness()
+        h.run_resume([h.cancel, h.cancel])
+        self.assert_cancelled(h)
+
+    def test_cancel_print_from_a_script(self):
+        h = ResumeHarness()
+        h.run_resume(h.script('n4 cancel_print*71'))
+        self.assert_cancelled(h)
+
+    def test_cancel_and_close_from_a_prompt_button(self):
+        h = ResumeHarness()
+        h.run_resume(h.script('CANCEL_AND_CLOSE'))
+        self.assert_cancelled(h)
+        self.assertIn('RESPOND TYPE=command MSG="action:prompt_end"', h.sent)
+
+    def test_hot_end_wait_with_the_bed_already_hot(self):
+        h = ResumeHarness()
+        h.bed.temp = h.bed.target = BED_TARGET
+        h.run_resume(h.cancel)
+        self.assertNotIn('M140 S60.0', h.sent)
+        self.assertIn('M104 S210.0', h.sent)
+        self.assert_cancelled(h)
+
     def test_heaters_off_ends_the_heat_wait(self):
         h = ResumeHarness()
-        h.resume_then('heaters_off')
-        self.assertLess(h.request_took, 1.5)
-        self.assertNotIn('move_back', h.log)
-        self.assertEqual(h.at_return, (0., 0.))
+        h.run_resume(h.script('TURN_OFF_HEATERS'))
+        self.assertLess(h.took[0], GIVES_WAY)
+        self.assertEqual(h.at_return, [(0., 0.)])
+        self.assert_left_paused(h)
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError,
-                       reason="KAN-13158")
-    def test_cancel_as_the_heat_wait_ends_does_not_move_back(self):
-        # The heaters arrive before the wait next looks: it returns normally
+    def test_a_resume_after_a_stopped_one_runs_whole(self):
         h = ResumeHarness()
-        h.resume_then('cancel', heat_after=0.5)
-        self.assertNotIn('G1', h.log)
-        self.assertNotIn('move_back', h.log)
+        h.run_resume(h.script('TURN_OFF_HEATERS'), again=True)
+        self.assertIsNone(h.resume_error)
+        self.assertEqual(h.sent, NORMAL_RESUME)
+        self.assertEqual(h.print_stats.state, 'complete')
+
+
+class EveryRoute(ResumeCase):
+    """Holes 1 to 4 of the first design under trial."""
+
+    def test_hot_end_off_during_the_bed_wait_is_not_undone(self):
+        for line in ('M104 S0', 'M109',
+                     'SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0'):
+            h = ResumeHarness()
+            h.run_resume(h.script(line))
+            self.assertNotIn('M104 S210.0', h.sent, line)
+            self.assert_left_paused(h, targets=(BED_TARGET, 0.))
+
+    def test_bed_off_stops_the_resume(self):
+        h = ResumeHarness()
+        h.run_resume(h.script('m140 s0 ; off'))
+        self.assert_left_paused(h)
+
+    def test_heaters_off_as_the_bed_arrives_is_not_undone(self):
+        h = ResumeHarness()
+        h.run_resume(h.script('TURN_OFF_HEATERS'), heat_after=0.5)
+        self.assertNotIn('M104 S210.0', h.sent)
+        self.assert_left_paused(h)
+
+    def test_heaters_off_during_the_resume_gate(self):
+        h = ResumeHarness()
+        h.during['MACHINE_REQUIRE'] = lambda: h.reactor.pause(
+            h.reactor.monotonic() + 1.)
+        h.run_resume(h.script('TURN_OFF_HEATERS'))
+        self.assertNotIn('M140 S60.0', h.sent)
+        self.assertNotIn('LED_PRINTING', h.sent)
+        self.assert_left_paused(h)
+
+    def test_resume_called_by_another_macro(self):
+        for macro in ('_BED_RESUME_NOW', '_CANCEL_M600', '_WRAPPER'):
+            h = ResumeHarness()
+            h.run_resume(h.cancel, resume=h.script(macro))
+            self.assert_cancelled(h)
+            self.assertNotIn('STEP NAME=wrapper_after', h.sent)
+            h = ResumeHarness()
+            h.run_resume(h.script('TURN_OFF_HEATERS'), resume=h.script(macro))
+            self.assert_left_paused(h)
+
+    def test_resume_sent_over_serial(self):
+        h = ResumeHarness()
+        h.run_resume(h.cancel, resume=h.serial('RESUME'))
+        self.assertIn('!! ' + pause_resume.RESUME_STOPPED_MSG, h.output)
+        self.assertNotIn(MOVE_BACK, h.sent)
         self.assertEqual(h.print_stats.state, 'cancelled')
+
+
+class AfterTheWaits(ResumeCase):
+    def _stop_while(self, command):
+        h = ResumeHarness()
+        arrived = []
+
+        def arrive():
+            h.reactor.register_callback(
+                lambda e: h.script('TURN_OFF_HEATERS')())
+            h.reactor.pause(h.reactor.monotonic() + 0.1)
+            arrived.append(True)
+        h.during[command] = arrive
+        h.run_resume(heat_after=0.5)
+        self.assertEqual(arrived, [True])
+        return h
+
+    def test_stop_during_the_un_retract_leaves_absolute_mode(self):
+        h = self._stop_while('G1')
+        self.assert_gave_way(h)
+        self.assertNotIn('M107', h.sent)
+        self.assertLess(h.sent.index('G91'), h.sent.index('G90'))
+
+    def test_stop_during_the_fan_restore(self):
+        self.assert_gave_way(self._stop_while('M107'))
+
+    def test_stop_just_before_the_move_back(self):
+        # Past the last check in the macro: cmd_RESUME looks once more
+        h = self._stop_while('MACHINE_RESUMED')
+        self.assertNotIn(MOVE_BACK, h.sent)
+        self.assertNotIn('STEP NAME=after_resume', h.sent)
+        self.assertTrue(h.pause_resume.is_paused)
+
+
+class Unchanged(ResumeCase):
+    def test_plate_off_during_a_resume(self):
+        h = ResumeHarness()
+
+        def plate_off():
+            h.conditions['plate'] = 'absent'
+        h.run_resume(plate_off)
+        self.assertIn('Stopped waiting for heater_bed', h.resume_error)
+        self.assertEqual(h.sent, NORMAL_RESUME[:4])
+        self.assertEqual(h.bed.target, BED_TARGET)
+
+    def test_a_script_that_heats_does_not_stop_a_resume(self):
+        h = ResumeHarness()
+        h.run_resume(h.script('M104 S0\nM104 S200'), heat_after=0.5)
+        self.assertIsNone(h.resume_error)
+        self.assertIn(MOVE_BACK, h.sent)
+
+    def test_nothing_is_stopped_unless_paused(self):
+        h = ResumeHarness()
+        with h.pause_resume.stop_wanted():
+            h.pause_resume.is_paused = True
+            # The request's own script is not stopped
+            h.pause_resume.check_resume_stop()
+            h.pause_resume.is_paused = False
+        h.pause_resume.check_resume_stop()
+
+    def test_a_script_that_fails_is_no_longer_counted(self):
+        h = ResumeHarness()
+        h.gcode.register_command(
+            'CANCEL_AND_CLOSE', None)
+        h.gcode.register_command(
+            'CANCEL_AND_CLOSE', lambda gcmd: (_ for _ in ()).throw(
+                gcmd.error('boom')))
+        with self.assertRaises(h.gcode.error):
+            h.gcode.run_script_from_command('CANCEL_AND_CLOSE')
+        with self.assertRaises(h.gcode.error):
+            with h.pause_resume.stop_wanted():
+                h.gcode.run_script_from_command('CANCEL_AND_CLOSE')
+        self.assertEqual(h.pause_resume.stop_requests, [])
+
+
+class WhatAsksToStop(unittest.TestCase):
+    def test_scripts(self):
+        h = ResumeHarness()
+
+        def stops(script):
+            return pause_resume.asks_to_stop(h.gcode.parse_script(script))
+        for script in (
+                'CANCEL_PRINT', 'cancel_print', ' N12 CANCEL_PRINT*33',
+                'CANCEL_AND_CLOSE ; button', 'TURN_OFF_HEATERS',
+                'M104 S0', 'm104 s0.0', 'M104', 'M109 S0', 'M190 S0',
+                'N3 M140 S0*91', 'M140 S0 ; S60',
+                'set_heater_temperature heater=extruder target=0',
+                'SET_HEATER_TEMPERATURE HEATER=heater_bed',
+                'M104 S0\nM140 S0\n\nM107', 'M140 S0\nG1 X1'):
+            self.assertTrue(stops(script), script)
+        for script in (
+                '', '; CANCEL_PRINT', 'M117 CANCEL_PRINT', 'M107', 'M106 S0',
+                'M104 S200', 'M104 S0\nM104 S200', 'TURN_OFF_HEATERS\nM140 S60',
+                'SET_HEATER_TEMPERATURE HEATER=extruder TARGET=200',
+                'SET_HEATER_TEMPERATURE HEATER="bad', 'M104 S', 'RESUME',
+                'PAUSE', 'G28'):
+            self.assertFalse(stops(script), script)
 
 
 if __name__ == '__main__':

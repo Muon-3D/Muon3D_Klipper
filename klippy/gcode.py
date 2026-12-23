@@ -3,7 +3,7 @@
 # Copyright (C) 2016-2025  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, logging, collections, shlex, operator
+import os, re, logging, collections, contextlib, shlex, operator
 import greenlet
 
 class CommandError(Exception):
@@ -131,6 +131,8 @@ class GCodeDispatch:
         self.status_commands = {}
         # KAN-1730: checks a command a client door handed in (muon_guard)
         self.client_gate = None
+        # See register_client_script_watch()
+        self.client_script_watch = None
         # Register commands needed before config file is loaded
         handlers = ['M110', 'M112', 'M115',
                     'RESTART', 'FIRMWARE_RESTART', 'ECHO', 'STATUS', 'HELP']
@@ -234,28 +236,46 @@ class GCodeDispatch:
             raise self.error("Refused: the client command check failed. Dev"
                              " mode is off, so only allowlisted commands"
                              " can be started.")
+    def _parse_line(self, line, need_ack):
+        # Ignore comments and leading/trailing spaces
+        line = origline = line.strip()
+        cpos = line.find(';')
+        if cpos >= 0:
+            line = line[:cpos]
+        # Break line into parts and determine command
+        parts = self.args_r.split(line.upper())
+        if ''.join(parts[:2]) == 'N':
+            # Skip line number at start of command
+            cmd = ''.join(parts[3:5]).strip()
+        else:
+            cmd = ''.join(parts[:3]).strip()
+        # Build gcode "params" dictionary
+        params = { parts[i]: parts[i+1].strip()
+                   for i in range(1, len(parts), 2) }
+        return cmd, GCodeCommand(self, cmd, origline, params, need_ack)
+    def parse_script(self, script):
+        # The commands of a script and their parameters, read as they will
+        # be when it runs.  A line that would be refused as malformed is
+        # left out.
+        out = []
+        for line in script.split('\n'):
+            cmd, gcmd = self._parse_line(line, False)
+            if not cmd:
+                continue
+            if not self.is_traditional_gcode(cmd):
+                try:
+                    self._get_extended_params(gcmd)
+                except self.error:
+                    continue
+            out.append((cmd, gcmd.get_command_parameters()))
+        return out
     def _process_commands(self, commands, need_ack=True, origin=None):
         # `origin` names the client door the commands came in through
         # (webhooks, pty, file) and is None for everything the printer runs
         # on its own account, including the body of a macro a client
         # started: that calls run_script_from_command, which passes none.
         for line in commands:
-            # Ignore comments and leading/trailing spaces
-            line = origline = line.strip()
-            cpos = line.find(';')
-            if cpos >= 0:
-                line = line[:cpos]
-            # Break line into parts and determine command
-            parts = self.args_r.split(line.upper())
-            if ''.join(parts[:2]) == 'N':
-                # Skip line number at start of command
-                cmd = ''.join(parts[3:5]).strip()
-            else:
-                cmd = ''.join(parts[:3]).strip()
-            # Build gcode "params" dictionary
-            params = { parts[i]: parts[i+1].strip()
-                       for i in range(1, len(parts), 2) }
-            gcmd = GCodeCommand(self, cmd, origline, params, need_ack)
+            cmd, gcmd = self._parse_line(line, need_ack)
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
             try:
@@ -339,9 +359,16 @@ class GCodeDispatch:
         if abortable:
             self.run_abortable_script(script, origin)
             return
-        with self.mutex:
-            self._process_commands(script.split('\n'), need_ack=False,
-                                   origin=origin)
+        watch = self.client_script_watch
+        with contextlib.nullcontext() if watch is None else watch(script):
+            with self.mutex:
+                self._process_commands(script.split('\n'), need_ack=False,
+                                       origin=origin)
+    def register_client_script_watch(self, func):
+        # func(script) returns a context manager that is entered when a
+        # client's script arrives, before it waits its turn, and left once
+        # it has run or failed
+        self.client_script_watch = func
     def get_mutex(self):
         return self.mutex
     def create_gcode_command(self, command, commandline, params):

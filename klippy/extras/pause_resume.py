@@ -4,6 +4,37 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
+import contextlib
+import greenlet
+
+# A client script holding one of these asks for the print to be cancelled
+CANCEL_COMMANDS = ('CANCEL_PRINT', 'CANCEL_AND_CLOSE')
+# Heater commands and the parameter that carries the target (left out is 0)
+HEATER_COMMANDS = {'M104': 'S', 'M109': 'S', 'M140': 'S', 'M190': 'S',
+                   'SET_HEATER_TEMPERATURE': 'TARGET'}
+RESUME_STOPPED_MSG = ("Resume stopped: a cancel or heaters off was asked for."
+                      " The print is still paused.")
+
+def asks_to_stop(commands):
+    """Whether a script, as GCodeDispatch.parse_script() reads it, is a
+    cancel, or turns heat off and sets no heater target."""
+    off = heat = False
+    for cmd, params in commands:
+        if cmd in CANCEL_COMMANDS:
+            return True
+        if cmd == 'TURN_OFF_HEATERS':
+            off = True
+        elif cmd in HEATER_COMMANDS:
+            try:
+                target = float(params.get(HEATER_COMMANDS[cmd], 0.))
+            except ValueError:
+                continue
+            if target:
+                heat = True
+            else:
+                off = True
+    return off and not heat
+
 class PauseResume:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -13,6 +44,12 @@ class PauseResume:
         self.is_paused = False
         self.sd_paused = False
         self.pause_command_sent = False
+        # The greenlets of the stop requests that have arrived and not yet
+        # run, see stop_wanted()
+        self.stop_requests = []
+        self.gcode.register_client_script_watch(self._watch_client_script)
+        self.gcode.register_command("_RESUME_STOP_CHECK",
+                                    self.cmd_RESUME_STOP_CHECK)
         self.printer.register_event_handler("klippy:connect",
                                             self.handle_connect)
         self.printer.register_event_handler("virtual_sdcard:reset_file",
@@ -43,13 +80,41 @@ class PauseResume:
     def _handle_cancel_request(self, web_request):
         # Muon: run_script() below waits for the gcode mutex, which a
         # PRINT_START in progress holds for minutes.  Stop it first.
-        if self.is_sd_active():
-            self.v_sd.request_cancel()
-        self.gcode.run_script("CANCEL_PRINT")
+        with self.stop_wanted():
+            if self.is_sd_active():
+                self.v_sd.request_cancel()
+            self.gcode.run_script("CANCEL_PRINT")
     def _handle_pause_request(self, web_request):
         self.gcode.run_script("PAUSE")
     def _handle_resume_request(self, web_request):
         self.gcode.run_script("RESUME")
+    # A resume holds the gcode mutex while it reheats, so a cancel or heaters
+    # off waits behind it.  Such a request is counted as it arrives; the
+    # resume looks at the count before it heats or moves, and gives way.
+    @contextlib.contextmanager
+    def stop_wanted(self):
+        me = greenlet.getcurrent()
+        self.stop_requests.append(me)
+        try:
+            yield
+        finally:
+            self.stop_requests.remove(me)
+    def _watch_client_script(self, script):
+        if asks_to_stop(self.gcode.parse_script(script)):
+            return self.stop_wanted()
+        return contextlib.nullcontext()
+    def check_resume_stop(self, absolute=False):
+        # Only a paused print: a print start has its own way to be stopped.
+        # A request's own script is not stopped by itself.
+        me = greenlet.getcurrent()
+        if not self.is_paused or all(g is me for g in self.stop_requests):
+            return
+        # Off as in any pause.  absolute: the un-retract has left G91 on.
+        self.gcode.run_script_from_command(
+            "G90\nM104 S0" if absolute else "M104 S0")
+        raise self.gcode.error(RESUME_STOPPED_MSG)
+    def cmd_RESUME_STOP_CHECK(self, gcmd):
+        self.check_resume_stop(gcmd.get_int('ABSOLUTE', 0))
     def get_status(self, eventtime):
         return {
             'is_paused': self.is_paused
@@ -91,6 +156,8 @@ class PauseResume:
             gcmd.respond_info("Print is not paused, resume aborted")
             return
         velocity = gcmd.get_float('VELOCITY', self.recover_velocity)
+        # The last look before the head moves back to the part
+        self.check_resume_stop(absolute=True)
         self.gcode.run_script_from_command(
             "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=%.4f"
             % (velocity))

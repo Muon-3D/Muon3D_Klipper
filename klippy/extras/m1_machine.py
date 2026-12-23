@@ -848,7 +848,13 @@ class M1Machine:
         check_abort = getattr(self.gcode, 'check_abort', None)
         start = eventtime = self.reactor.monotonic()
         want = heater.get_temp(eventtime)[1]
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        check_stop = getattr(pause_resume, 'check_resume_stop', None)
         while not self.printer.is_shutdown():
+            # KAN-13158: before "reached", so a resume gives way to a cancel
+            # or heaters off that arrived during the last second too
+            if check_stop is not None:
+                check_stop()
             temp, target = heater.get_temp(eventtime)
             if rehome and want >= minimum:
                 c = self.conditions(eventtime)
