@@ -44,12 +44,38 @@
 #
 # THE GCODE LOCK. A blocking command holds Klipper's gcode mutex, so a
 # prompt button (which sends gcode) cannot run while MACHINE_WAIT_READY waits.
-# The gate therefore continues by itself once everything has been present
-# for settle_time, and it is stopped by the print cancel every interface
-# already has (pause_resume/cancel, which aborts the running PRINT_START,
-# KAN-382), by its timeout, or by a latched fault, which it refuses at once
-# because the acknowledgement is itself a gcode command. Resume does not
+# The gate therefore continues once everything has been present for
+# settle_time (by itself if it never waited, at a press of the lock-free
+# machine/start_confirm if it did: THE START HOLD below), and it is stopped
+# by the print cancel every interface already has (pause_resume/cancel,
+# which aborts the running PRINT_START, KAN-382), by its timeout, or by a
+# latched fault, which it refuses at once because the acknowledgement is
+# itself a gcode command. Resume does not
 # block for the same reason: a paused print has no file line to abort.
+#
+# THE START HOLD (KAN-12865). A print that never waited starts as before. A
+# print that had to wait (something was missing at any poll of the start
+# gate) does not start by itself any more once it is ready and settled: the
+# person who just fitted the plate or locked the column may still have a hand
+# in the machine. It holds, with gate.awaiting_start true in status, until one
+# press of Start the print, which reaches Klipper through the webhook
+# machine/start_confirm. That webhook is lock free (webhooks calls it from the
+# reactor, as pause_resume/cancel; it never runs gcode), so it works while the
+# gate holds the gcode lock. Each hold has its own id: a press releases only
+# the hold that is on when it arrives, never a later one, and a press that
+# names an old id is ignored. At the press the checklist is read again, and a
+# press while something is missing is refused and the gate goes back to
+# waiting (when it is ready again it holds again, for a new press). The same
+# hold follows a plate pulled and refitted during PRINT_START's first bed wait
+# (MACHINE_HEAT_WAIT REHOME=), before the bed is heated and Z homed again.
+# While holding nothing heats, homes or moves: the gate's own filament grab
+# does not run, and at the start gate any heater left on from before the
+# print is turned off (PRINT_START sets its own targets after the press). The
+# gate's timeout still ends a hold nobody answers, with the start gate's
+# timeout error, and the print cancel and the emergency stop work throughout,
+# as they do in the wait. The hold lives in memory only: a restart loses the
+# print, and nothing starts by itself afterwards. start_hold: False (config)
+# turns the hold off, back to the old continue-by-itself behaviour.
 import logging
 
 # --- Reason codes --------------------------------------------------------
@@ -130,6 +156,10 @@ PAUSE_TITLES = {
     'toolhead_disconnected': "Toolhead disconnected",
     'bed_power_lost': "Bed power off",
 }
+
+# The start hold (KAN-12865, see THE START HOLD above).
+START_CONFIRM_ENDPOINT = 'machine/start_confirm'
+HOLD_TEXT = "Ready. Press Start the print when your hands are away"
 
 
 # --- Pure decisions (unit-tested without Klipper) --------------------------
@@ -305,6 +335,15 @@ class M1Machine:
         self.gate = None               # {'action', 'missing', 'since'}
         self.prompt = None             # what this module last showed
         self.resume_refused = False    # MACHINE_REQUIRE showed the checklist
+        # The start hold (KAN-12865). In memory only, never saved: a restart
+        # forgets it with the print.
+        self.start_hold = config.getboolean('start_hold', True)
+        self.hold = None               # see _hold_begin
+        self.hold_seq = 0              # the last hold's id
+        webhooks = printer.lookup_object('webhooks', None)
+        if webhooks is not None:
+            webhooks.register_endpoint(START_CONFIRM_ENDPOINT,
+                                       self._handle_start_confirm)
         printer.register_event_handler('klippy:connect', self._connect)
         printer.register_event_handler('klippy:ready', self._ready)
         for name, func in (
@@ -688,9 +727,13 @@ class M1Machine:
         self._refuse_latched(gcmd, action, miss)
         # Run by hand from the console there is no job to be cancelled.
         in_job = self.ps_state(eventtime) in ('printing', 'paused')
+        # KAN-12865: this print had to wait, so once ready it holds for a
+        # press (not by hand from the console: no print, no button).
+        holds = self.start_hold and action == 'print' and in_job
         self.gate = {'action': action, 'missing': miss, 'since': start,
                      'timeout': timeout,
-                     'deadline': start + timeout if timeout else None}
+                     'deadline': start + timeout if timeout else None,
+                     'start_hold': holds}
         gcmd.respond_info("Waiting to %s: %s"
                           % (action, "; ".join(checklist_lines(miss))))
         self._run_led('LED_WARNING')
@@ -719,7 +762,10 @@ class M1Machine:
                 fil = c.get('filament')
                 if fil == 'absent':
                     grab_pending, grab_failed = True, False
-                elif fil == 'present' and grab_pending:
+                elif fil == 'present' and grab_pending and self.hold is None:
+                    # Never while holding (KAN-12865: nothing moves then).
+                    # A hold needs everything present, so filament seen
+                    # absent has already ended it; this is the guard.
                     grab_pending = False
                     grab_failed = not self._gate_grab_filament(gcmd)
                     eventtime = reactor.monotonic()
@@ -739,25 +785,117 @@ class M1Machine:
                 # status (m1_machine.gate), and a button-less macro prompt
                 # renders with Resume and Cancel buttons. The console has
                 # the checklist (respond_info above).
+                hold = self.hold
+                if hold is not None and (miss or hold['refused']):
+                    # Something went missing while holding, or a press found
+                    # it missing: back to waiting, and a new hold (new id,
+                    # new press) once it is all there again.
+                    self._hold_drop(gcmd, miss or hold['refused'])
+                    hold = met_since = None
                 if miss:
                     met_since = None
+                elif hold is not None:
+                    if hold['confirmed']:
+                        break
                 else:
                     if met_since is None:
                         met_since = eventtime
-                        gcmd.respond_info("Starting in %d seconds"
-                                          % (round(settle),))
+                        gcmd.respond_info(
+                            ("Ready in %d seconds" if holds
+                             else "Starting in %d seconds") % (round(settle),))
                     if eventtime - met_since >= settle:
-                        break
+                        if not holds:
+                            break
+                        self._hold_heaters_off(gcmd)
+                        self._hold_begin(gcmd, 'print', lambda et: missing(
+                            action, self.conditions(et)))
                 if timeout and eventtime - start >= timeout:
+                    if self.hold is not None:
+                        # Worded as the gate's own timeout, so a panel that
+                        # knows that error says the print did not start.
+                        raise gcmd.error(
+                            "Not ready to %s after %d min: Start the print"
+                            " was not pressed" % (action, timeout // 60))
                     raise gcmd.error(
                         "Not ready to %s after %d min: %s" % (
                             action, timeout // 60,
                             "; ".join(checklist_lines(miss))))
                 eventtime = reactor.pause(eventtime + self.poll_time)
         finally:
+            self.hold = None
             self.gate = None
             self._end_prompt('gate')
+        if holds:
+            gcmd.respond_info("Start the print pressed")
         gcmd.respond_info("Ready to %s" % (action,))
+
+    # --- The start hold (KAN-12865) -----------------------------------------
+    def _hold_begin(self, gcmd, kind, check):
+        """Hold for one press of Start the print. `check(eventtime)` gives
+        what is missing now; a press is refused unless it is empty."""
+        self.hold_seq += 1
+        self.hold = {'id': self.hold_seq, 'kind': kind, 'check': check,
+                     'since': self.reactor.monotonic(), 'confirmed': False,
+                     'refused': None}
+        gcmd.respond_info(HOLD_TEXT)
+
+    def _hold_drop(self, gcmd, miss):
+        self.hold = None
+        gcmd.respond_info("Not ready any more: %s"
+                          % ("; ".join(checklist_lines(miss)),))
+
+    def _hold_heaters_off(self, gcmd):
+        """The start gate is about to hold, for as long as nobody presses:
+        a heater left on from before the print (a preheat) goes off. The gate
+        itself never sets one; PRINT_START sets its own after the press."""
+        if self.heaters is None:
+            return
+        now = self.reactor.monotonic()
+        off = []
+        for name in ('heater_bed', self.hotend_name):
+            heater = self._heater(name)
+            if heater is not None and heater.get_temp(now)[1] > 0.:
+                self.heaters.set_temperature(heater, 0.)
+                off.append(name)
+        if off:
+            gcmd.respond_info("%s off until Start the print is pressed"
+                              % (" and ".join(off),))
+
+    def _handle_start_confirm(self, web_request):
+        # webhooks calls this from the reactor, not through the gcode lock
+        # the waiting PRINT_START holds (as pause_resume/cancel). It only
+        # reads the machine and sets a flag the waiting loop reads: never
+        # gcode, never a wait.
+        web_request.send(self.start_confirm(web_request.get('hold_id',
+                                                            None)))
+
+    def start_confirm(self, hold_id=None):
+        """One press of Start the print. Releases the hold that is on now,
+        if everything is still there; a press names a hold by `hold_id`
+        (gate.hold_id) or, without one, takes the hold on at this moment.
+        Nothing is carried over to a later hold."""
+        hold = self.hold
+        if hold is None:
+            return {'released': False, 'reason': 'not holding'}
+        if hold_id is not None and (type(hold_id) is not int
+                                    or hold_id != hold['id']):
+            return {'released': False, 'reason': 'stale',
+                    'hold_id': hold['id']}
+        if hold['confirmed']:
+            return {'released': False, 'reason': 'already released',
+                    'hold_id': hold['id']}
+        if hold['refused'] is not None:
+            return {'released': False, 'reason': 'not ready',
+                    'missing': list(hold['refused']), 'hold_id': hold['id']}
+        if self.printer.is_shutdown():
+            return {'released': False, 'reason': 'shutdown'}
+        miss = hold['check'](self.reactor.monotonic())
+        if miss:
+            hold['refused'] = list(miss)
+            return {'released': False, 'reason': 'not ready',
+                    'missing': list(miss), 'hold_id': hold['id']}
+        hold['confirmed'] = True
+        return {'released': True, 'hold_id': hold['id']}
 
     def _gate_grab_filament(self, gcmd):
         """Wind in filament inserted at the start gate (filament.cfg's
@@ -886,36 +1024,76 @@ class M1Machine:
         # The plate came off during a REHOME= heat wait: wait for it (and the
         # column and bed power it needs) to be back and settled, heat again,
         # home Z again.
-        gcmd.respond_info("Build plate removed: fit it again and the print"
-                          " start carries on (Z is homed again first)")
-        self._run_led('LED_WARNING')
         check_abort = getattr(self.gcode, 'check_abort', None)
         start = eventtime = self.reactor.monotonic()
         met_since = None
         shown = None
-        while True:
-            if self.printer.is_shutdown():
-                raise gcmd.error("Shutdown while waiting for the plate")
-            if check_abort is not None:
-                check_abort()
-            c = self.conditions(eventtime)
-            miss = [m for m in missing('resume', c)
+        # KAN-12865: a print's plate, pulled and refitted, holds for a press
+        # before the bed heats and Z homes again, as a print that had to
+        # wait at the start gate does. While it holds it shows as the start
+        # gate (status gate, awaiting_start), which is the panel's button.
+        holds = self.start_hold and self.ps_state(start) in ('printing',
+                                                             'paused')
+        gcmd.respond_info(
+            "Build plate removed: fit it again, then press Start the print"
+            " (Z is homed again first)" if holds else
+            "Build plate removed: fit it again and the print start carries"
+            " on (Z is homed again first)")
+        self._run_led('LED_WARNING')
+
+        def plate_missing(et):
+            return [m for m in missing('resume', self.conditions(et))
                     if m.startswith(PLATE_BACK_ITEMS)]
-            if miss != shown and miss:
-                gcmd.respond_info("Waiting for: %s"
-                                  % ("; ".join(checklist_lines(miss)),))
-            shown = miss
-            if miss:
-                met_since = None
-            elif met_since is None:
-                met_since = eventtime
-            elif eventtime - met_since >= self.settle_time:
-                break
-            if self.gate_timeout and eventtime - start >= self.gate_timeout:
-                raise gcmd.error(
-                    "The build plate was not refitted within %s"
-                    % (_duration(self.gate_timeout),))
-            eventtime = self.reactor.pause(eventtime + self.poll_time)
+        try:
+            while True:
+                if self.printer.is_shutdown():
+                    raise gcmd.error("Shutdown while waiting for the plate")
+                if check_abort is not None:
+                    check_abort()
+                miss = plate_missing(eventtime)
+                if miss != shown and miss:
+                    gcmd.respond_info("Waiting for: %s"
+                                      % ("; ".join(checklist_lines(miss)),))
+                shown = miss
+                hold = self.hold
+                if hold is not None and (miss or hold['refused']):
+                    self._hold_drop(gcmd, miss or hold['refused'])
+                    self.gate = None
+                    hold = met_since = None
+                if miss:
+                    met_since = None
+                elif hold is not None:
+                    if hold['confirmed']:
+                        gcmd.respond_info("Start the print pressed")
+                        break
+                elif met_since is None:
+                    met_since = eventtime
+                elif eventtime - met_since >= self.settle_time:
+                    if not holds:
+                        break
+                    timeout = self.gate_timeout
+                    self.gate = {
+                        'action': 'print', 'missing': [], 'since': start,
+                        'timeout': timeout,
+                        'deadline': start + timeout if timeout else None,
+                        'start_hold': True}
+                    self._hold_begin(gcmd, 'plate_back', plate_missing)
+                if (self.gate_timeout
+                        and eventtime - start >= self.gate_timeout):
+                    if self.hold is not None:
+                        raise gcmd.error(
+                            "Not ready to print after %d min: Start the"
+                            " print was not pressed"
+                            % (self.gate_timeout // 60,))
+                    raise gcmd.error(
+                        "The build plate was not refitted within %s"
+                        % (_duration(self.gate_timeout),))
+                eventtime = self.reactor.pause(eventtime + self.poll_time)
+        finally:
+            if holds:
+                # Only this wait set them (it never runs inside the gate).
+                self.hold = None
+                self.gate = None
         if self.heaters is not None:
             self.heaters.set_temperature(heater, want)
         gcmd.respond_info("Plate back: %s to %.0f C again, homing Z again"
@@ -1015,13 +1193,21 @@ class M1Machine:
         # wall time, so a panel shows `remaining` (deadline - eventtime at
         # this read), which needs no clock of its own.
         deadline = g['deadline']
+        # KAN-12865: start_hold, this wait holds for a press once ready;
+        # awaiting_start, it holds now, for the press that names hold_id
+        # (machine/start_confirm). A panel without these has no button.
+        hold = self.hold
+        awaiting = hold is not None and not hold['confirmed']
         return {'action': g['action'],
                 'missing': list(g['missing']),
                 'since': g['since'],
                 'timeout': g['timeout'],
                 'deadline': deadline,
                 'remaining': (None if deadline is None
-                              else max(0., deadline - eventtime))}
+                              else max(0., deadline - eventtime)),
+                'start_hold': bool(g.get('start_hold')),
+                'awaiting_start': awaiting,
+                'hold_id': hold['id'] if awaiting else None}
 
 
 def load_config(config):

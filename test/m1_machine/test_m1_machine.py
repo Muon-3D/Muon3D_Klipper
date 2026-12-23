@@ -283,6 +283,26 @@ class FakeHeaters:
         heater.target = temp
 
 
+class FakeWebhooks:
+    def __init__(self):
+        self.endpoints = {}
+
+    def register_endpoint(self, path, callback):
+        self.endpoints[path] = callback
+
+
+class FakeWebRequest:
+    def __init__(self, **params):
+        self.params = params
+        self.response = None
+
+    def get(self, item, default=None):
+        return self.params.get(item, default)
+
+    def send(self, data):
+        self.response = data
+
+
 class FakePrinter:
     command_error = CommandError
     config_error = ConfigError
@@ -368,7 +388,8 @@ class Machine:
                 ('print_stats', self.ps), ('pause_resume', self.pr),
                 ('idle_timeout', self.idle), ('heaters', self.heaters),
                 ('load_cell_probe', self.lcp),
-                ('gcode_macro LED_WARNING', object())):
+                ('gcode_macro LED_WARNING', object()),
+                ('webhooks', FakeWebhooks())):
             p.objects[name] = obj
         self.m1 = m1_machine.M1Machine(FakeConfig(p, cfg))
         p.objects['m1_machine'] = self.m1
@@ -398,6 +419,27 @@ class Machine:
         self.ps.status['state'] = 'printing'
         self.poll()
 
+    def gate(self):
+        return self.m1.get_status(self.reactor.now)['gate']
+
+    def confirm(self, **params):
+        """A press of Start the print, through the webhook (KAN-12865)."""
+        req = FakeWebRequest(**params)
+        self.printer.objects['webhooks'].endpoints[
+            m1_machine.START_CONFIRM_ENDPOINT](req)
+        return req.response
+
+    def press_when_held(self, after=0.):
+        """Press Start the print once a hold has been on `after` seconds,
+        and again for every later hold: the person at the printer."""
+        def tick():
+            h = self.m1.hold
+            if h is not None and not h['confirmed'] \
+                    and self.reactor.now - h['since'] >= after:
+                self.confirm()
+            self.reactor.schedule(0.5, tick)
+        self.reactor.schedule(0., tick)
+
 
 class TestStartGate(unittest.TestCase):
     def test_ready_machine_starts_at_once(self):
@@ -408,7 +450,8 @@ class TestStartGate(unittest.TestCase):
         self.assertEqual(m.prompts(), [])
 
     def test_waits_with_the_checklist_then_continues_by_itself(self):
-        m = Machine(settle_time=3.)
+        # The behaviour before KAN-12865, kept by start_hold: False.
+        m = Machine(settle_time=3., start_hold=False)
         m.start_print()
         m.detector.present = False
         m.zp.status.update(z='unlocked', state='unlocked')
@@ -443,6 +486,7 @@ class TestStartGate(unittest.TestCase):
         m.reactor.schedule(2., lambda: setattr(m.detector, 'present', True))
         m.reactor.schedule(3., lambda: setattr(m.detector, 'present', False))
         m.reactor.schedule(4., lambda: setattr(m.detector, 'present', True))
+        m.press_when_held()
         m.run('MACHINE_WAIT_READY', ACTION='print')
         self.assertGreaterEqual(m.reactor.now - t0, 7.)
 
@@ -453,6 +497,7 @@ class TestStartGate(unittest.TestCase):
             last_triggered=grabbed)
         m.start_print()
         m.filament.status['filament_detected'] = False
+        m.press_when_held()
         return m
 
     def test_filament_inserted_while_waiting_is_grabbed(self):
@@ -539,10 +584,15 @@ class TestStartGate(unittest.TestCase):
         m.reactor.schedule(40., lambda: setattr(m.detector, 'present', True))
         t0 = m.reactor.now
         seen = self._gate_seen(m, 10.)
+        m.press_when_held()
         m.run('MACHINE_WAIT_READY', ACTION='print')
         now, gate = seen[0]
         self.assertEqual(set(gate), {'action', 'missing', 'since', 'timeout',
-                                     'deadline', 'remaining'})
+                                     'deadline', 'remaining', 'start_hold',
+                                     'awaiting_start', 'hold_id'})
+        self.assertTrue(gate['start_hold'])
+        self.assertFalse(gate['awaiting_start'])
+        self.assertIsNone(gate['hold_id'])
         self.assertEqual(gate['action'], 'print')
         self.assertEqual(gate['missing'], ['plate_absent'])
         self.assertEqual(gate['since'], t0)
@@ -557,6 +607,7 @@ class TestStartGate(unittest.TestCase):
         m.detector.present = False
         m.reactor.schedule(20., lambda: setattr(m.detector, 'present', True))
         seen = self._gate_seen(m, 5.)
+        m.press_when_held()
         m.run('MACHINE_WAIT_READY', ACTION='print')
         gate = seen[0][1]
         self.assertEqual(gate['timeout'], 0.)
@@ -608,6 +659,389 @@ class TestStartGate(unittest.TestCase):
         m.detector.present = False
         m.run('MACHINE_WAIT_READY', ACTION='print')
         self.assertEqual(m.reactor.pauses, 0)
+
+
+class TestStartHold(unittest.TestCase):
+    """KAN-12865: a print that had to wait holds, once ready, for one press
+    of Start the print (machine/start_confirm); one that never waited starts
+    as before."""
+
+    def waited(self, fit_at=5., **cfg):
+        """A print that waits for its plate, fitted at +fit_at s."""
+        cfg.setdefault('settle_time', 3.)
+        m = Machine(**cfg)
+        m.start_print()
+        m.detector.present = False
+        if fit_at is not None:
+            m.reactor.schedule(fit_at, lambda: setattr(m.detector, 'present',
+                                                       True))
+        return m
+
+    def at(self, m, t, fn):
+        out = []
+        m.reactor.schedule(t, lambda: out.append(fn()))
+        return out
+
+    def test_a_print_that_never_waited_does_not_hold(self):
+        m = Machine()
+        m.start_print()
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertEqual(m.reactor.pauses, 0)
+        self.assertIsNone(m.m1.hold)
+        self.assertEqual(m.m1.hold_seq, 0)
+        self.assertNotIn('// ' + m1_machine.HOLD_TEXT, m.gcode.out)
+
+    def test_a_print_that_waited_holds_after_the_settle(self):
+        m = self.waited(gate_timeout=1800.)
+        t0 = m.reactor.now
+        # Well past the 3 s settle, and much later still: holding.
+        early = self.at(m, 20., m.gate)
+        late = self.at(m, 1500., m.gate)
+        activity_late = self.at(m, 1500., lambda: m.m1.get_status(
+            m.reactor.now)['activity'])
+        scripts_at_late = self.at(m, 1500., lambda: list(m.gcode.scripts))
+        m.reactor.schedule(1600., m.confirm)
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        for g in (early[0], late[0]):
+            self.assertTrue(g['awaiting_start'])
+            self.assertEqual(g['missing'], [])
+            self.assertEqual(g['hold_id'], 1)
+        self.assertEqual(activity_late[0], 'waiting')
+        # Released by the press at +1600, not before.
+        self.assertGreaterEqual(m.reactor.now - t0, 1600.)
+        self.assertLess(m.reactor.now - t0, 1601.)
+        # While it held: no heater set, nothing homed or moved.
+        self.assertEqual(scripts_at_late[0], ['LED_WARNING'])
+        for h in m.heaters.heaters.values():
+            self.assertEqual(h.target, 0.)
+        self.assertIn('// Ready in 3 seconds', m.gcode.out)
+        self.assertNotIn('// Starting in 3 seconds', m.gcode.out)
+        self.assertIn('// ' + m1_machine.HOLD_TEXT, m.gcode.out)
+        self.assertIn('// Start the print pressed', m.gcode.out)
+        self.assertIsNone(m.m1.hold)
+        self.assertIsNone(m.gate())
+
+    def test_holds_until_the_gate_timeout_with_no_press(self):
+        m = self.waited(gate_timeout=600.)
+        t0 = m.reactor.now
+        with self.assertRaises(CommandError) as e:
+            m.run('MACHINE_WAIT_READY', ACTION='print')
+        # The gate timeout's own words, so the panel says it did not start.
+        self.assertEqual(str(e.exception), "Not ready to print after 10 min:"
+                         " Start the print was not pressed")
+        self.assertGreaterEqual(m.reactor.now - t0, 600.)
+        self.assertIsNone(m.m1.hold)
+        self.assertIsNone(m.gate())
+
+    def test_the_wait_sets_no_heater_and_a_left_on_heater_goes_off(self):
+        m = self.waited()
+        bed = m.heaters.heaters['heater_bed']
+        he = m.heaters.heaters['extruder']
+        bed.target, he.target = 60., 200.     # a preheat before the print
+        waiting = self.at(m, 2., lambda: (bed.target, he.target))
+        holding = self.at(m, 30., lambda: (bed.target, he.target))
+        m.press_when_held(after=60.)
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertEqual(waiting[0], (60., 200.))   # the wait touches none
+        self.assertEqual(holding[0], (0., 0.))      # off while it holds
+        self.assertIn('// heater_bed and extruder off until Start the print'
+                      ' is pressed', m.gcode.out)
+
+    def test_no_filament_grab_while_holding(self):
+        # Filament pulled while holding ends the hold; the grab of the
+        # reinserted filament runs while waiting, never while holding.
+        m = self.waited()
+        m.printer.objects['gcode_macro _GATE_FILAMENT_GRAB'] = object()
+        m.printer.objects['extruder_homing sensorless_extruder'] = Status(
+            last_triggered=True)
+        grabs = []
+        run = m.gcode.run_script_from_command
+
+        def record(script):
+            if script == '_GATE_FILAMENT_GRAB':
+                grabs.append(m.m1.hold)
+            run(script)
+        m.gcode.run_script_from_command = record
+        m.reactor.schedule(20., lambda: m.filament.status.update(
+            filament_detected=False))
+        m.reactor.schedule(30., lambda: m.filament.status.update(
+            filament_detected=True))
+        first = self.at(m, 15., m.gate)
+        m.press_when_held(after=30.)
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertTrue(first[0]['awaiting_start'])
+        self.assertEqual(grabs, [None])
+        self.assertIn('// Not ready any more: Load filament: insert it into'
+                      ' the toolhead', m.gcode.out)
+        self.assertEqual(m.m1.hold_seq, 2)
+
+    def test_a_press_with_nothing_holding_does_nothing(self):
+        m = Machine()
+        self.assertEqual(m.confirm(), {'released': False,
+                                       'reason': 'not holding'})
+        # Nor while it still waits: that press is not kept for later.
+        m = self.waited(fit_at=20.)
+        early = self.at(m, 10., m.confirm)
+        held = self.at(m, 40., m.gate)
+        m.reactor.schedule(100., m.confirm)
+        t0 = m.reactor.now
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertEqual(early[0]['reason'], 'not holding')
+        self.assertTrue(held[0]['awaiting_start'])
+        self.assertGreaterEqual(m.reactor.now - t0, 100.)
+
+    def test_a_press_releases_only_the_hold_on_now(self):
+        m = self.waited()
+        stale = self.at(m, 15., lambda: m.confirm(hold_id=7))
+        still = self.at(m, 16., m.gate)
+        # Pulled and refitted: a new hold, which the first id cannot release.
+        m.reactor.schedule(20., lambda: setattr(m.detector, 'present', False))
+        m.reactor.schedule(25., lambda: setattr(m.detector, 'present', True))
+        old = self.at(m, 40., lambda: m.confirm(hold_id=1))
+        second = self.at(m, 41., m.gate)
+        ok = self.at(m, 50., lambda: m.confirm(hold_id=2))
+        again = self.at(m, 50., m.confirm)
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertEqual(stale[0], {'released': False, 'reason': 'stale',
+                                    'hold_id': 1})
+        self.assertTrue(still[0]['awaiting_start'])
+        self.assertEqual(old[0]['reason'], 'stale')
+        self.assertEqual(second[0]['hold_id'], 2)
+        self.assertTrue(second[0]['awaiting_start'])
+        self.assertEqual(ok[0], {'released': True, 'hold_id': 2})
+        self.assertEqual(again[0]['reason'], 'already released')
+        self.assertEqual(m.confirm(), {'released': False,
+                                       'reason': 'not holding'})
+
+    def test_a_press_while_something_is_missing_is_refused(self):
+        m = self.waited()
+
+        def press_with_the_plate_up():
+            # Lifted just as the press comes, and put straight back
+            m.detector.present = False
+            r = m.confirm()
+            m.detector.present = True
+            return r
+        refused = self.at(m, 15., press_with_the_plate_up)
+        later = self.at(m, 30., m.gate)
+        m.reactor.schedule(40., m.confirm)
+        t0 = m.reactor.now
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertEqual(refused[0], {'released': False, 'reason': 'not ready',
+                                      'missing': ['plate_absent'],
+                                      'hold_id': 1})
+        # Back to waiting, then held again for a new press
+        self.assertIn('// Not ready any more: Fit the build plate',
+                      m.gcode.out)
+        self.assertEqual(later[0]['hold_id'], 2)
+        self.assertGreaterEqual(m.reactor.now - t0, 40.)
+
+    def test_a_release_the_gate_finds_missing_is_refused_too(self):
+        # The press found everything there, but before the gate's next poll
+        # the plate came off: the gate's own check refuses it.
+        m = self.waited()
+
+        def press_then_lift():
+            r = m.confirm()
+            m.detector.present = False
+            return r
+        released = self.at(m, 15., press_then_lift)
+        m.reactor.schedule(20., lambda: setattr(m.detector, 'present', True))
+        held = self.at(m, 30., m.gate)
+        m.reactor.schedule(40., m.confirm)
+        t0 = m.reactor.now
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertTrue(released[0]['released'])
+        self.assertEqual(held[0]['hold_id'], 2)
+        self.assertTrue(held[0]['awaiting_start'])
+        self.assertGreaterEqual(m.reactor.now - t0, 40.)
+
+    def test_cancel_during_the_hold(self):
+        m = self.waited()
+        m.reactor.schedule(30., lambda: setattr(m.gcode, 'abort',
+                                                'Print cancelled'))
+        with self.assertRaises(CommandError) as e:
+            m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertIn('cancelled', str(e.exception))
+        self.assertEqual(m.m1.hold_seq, 1)
+        self.assertIsNone(m.m1.hold)
+        self.assertIsNone(m.gate())
+
+    def test_job_ended_under_the_hold(self):
+        m = self.waited()
+        m.reactor.schedule(30., lambda: m.ps.status.update(state='cancelled'))
+        with self.assertRaises(CommandError):
+            m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertIsNone(m.m1.hold)
+
+    def test_cancel_during_the_wait_still_works(self):
+        m = self.waited(fit_at=None)
+        m.reactor.schedule(5., lambda: setattr(m.gcode, 'abort', 'cancel'))
+        with self.assertRaises(CommandError):
+            m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertEqual(m.m1.hold_seq, 0)
+
+    def test_emergency_stop_during_the_hold(self):
+        m = self.waited()
+
+        def estop():
+            m.printer.shutdown = True
+            return m.confirm()
+        pressed = self.at(m, 30., estop)
+        with self.assertRaises(CommandError) as e:
+            m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertIn('Shutdown', str(e.exception))
+        self.assertEqual(pressed[0], {'released': False,
+                                      'reason': 'shutdown'})
+        self.assertIsNone(m.m1.hold)
+
+    def test_the_press_never_takes_the_gcode_lock(self):
+        # webhooks calls it from the reactor while PRINT_START holds the
+        # gcode lock (busy): it runs no gcode at all.
+        m = self.waited()
+        self.assertIn(m1_machine.START_CONFIRM_ENDPOINT,
+                      m.printer.objects['webhooks'].endpoints)
+        before = []
+
+        def press():
+            m.gcode.busy = True
+            before.append((list(m.gcode.scripts), list(m.gcode.run)))
+            return m.confirm()
+        r = self.at(m, 30., press)
+        after = self.at(m, 30., lambda: (list(m.gcode.scripts),
+                                         list(m.gcode.run)))
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertTrue(r[0]['released'])
+        self.assertEqual(before[0], after[0])
+
+    def test_a_restart_during_the_hold_loses_it(self):
+        # A Klipper restart builds the module again: nothing of the hold
+        # (or the print) is kept, so nothing starts by itself.
+        m = self.waited()
+        m.reactor.schedule(30., lambda: setattr(m.gcode, 'abort', 'restart'))
+        with self.assertRaises(CommandError):
+            m.run('MACHINE_WAIT_READY', ACTION='print')
+        fresh = Machine()
+        self.assertIsNone(fresh.m1.hold)
+        self.assertEqual(fresh.m1.hold_seq, 0)
+        self.assertIsNone(fresh.gate())
+        self.assertEqual(fresh.confirm()['reason'], 'not holding')
+        path = os.path.join(KLIPPY, 'extras', 'm1_machine.py')
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+        for saver in ('save_variables', 'SAVE_VARIABLE', 'open('):
+            self.assertNotIn(saver, text)
+
+    def test_batch_mode_still_skips_it(self):
+        m = Machine()
+        m.m1.batch = True
+        m.start_print()
+        m.detector.present = False
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertEqual(m.reactor.pauses, 0)
+        self.assertEqual(m.m1.hold_seq, 0)
+
+    def test_by_hand_from_the_console_does_not_hold(self):
+        m = Machine(settle_time=0.)
+        m.detector.present = False
+        m.reactor.schedule(5., lambda: setattr(m.detector, 'present', True))
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertEqual(m.m1.hold_seq, 0)
+
+    def test_start_hold_off(self):
+        m = self.waited(start_hold=False)
+        t0 = m.reactor.now
+        m.run('MACHINE_WAIT_READY', ACTION='print')
+        self.assertLess(m.reactor.now - t0, 9.)
+        self.assertEqual(m.m1.hold_seq, 0)
+
+
+class TestPlateBackHold(unittest.TestCase):
+    """KAN-12865: the plate pulled during PRINT_START's first bed wait and
+    put back holds for a press before the bed heats and Z homes again."""
+
+    def pulled(self, refit_at=30., **cfg):
+        cfg.setdefault('settle_time', 3.)
+        m = Machine(**cfg)
+        m.start_print()
+        bed = m.heaters.heaters['heater_bed']
+        bed.target = 60.
+        m.reactor.schedule(5., lambda: (
+            setattr(m.detector, 'present', False),
+            setattr(bed, 'target', 0.)))
+        if refit_at is not None:
+            m.reactor.schedule(refit_at, lambda: setattr(
+                m.detector, 'present', True))
+
+        def hot():
+            if bed.target >= 60.:
+                bed.temp = 60.
+            else:
+                m.reactor.schedule(1., hot)
+        m.reactor.schedule(40., hot)
+        return m, bed
+
+    def wait(self, m):
+        m.run('MACHINE_HEAT_WAIT', HEATER='heater_bed', MINIMUM=59,
+              REHOME='_PRINT_START_REHOME_Z')
+
+    def test_holds_then_one_press_heats_and_homes_again(self):
+        m, bed = self.pulled()
+        he = m.heaters.heaters['extruder']
+        he.target = 130.                       # held at OOZE_TEMP
+        seen = []
+        for t in (60., 500.):
+            m.reactor.schedule(t, lambda: seen.append((
+                m.gate(), bed.target, list(m.gcode.scripts))))
+        m.reactor.schedule(600., m.confirm)
+        t0 = m.reactor.now
+        self.wait(m)
+        for gate, target, scripts in seen:
+            self.assertTrue(gate['awaiting_start'])
+            self.assertEqual(gate['action'], 'print')
+            self.assertEqual(gate['missing'], [])
+            self.assertEqual(target, 0.)        # no heat while it holds
+            self.assertNotIn('_PRINT_START_REHOME_Z', scripts)
+        self.assertGreaterEqual(m.reactor.now - t0, 600.)
+        self.assertEqual(bed.target, 60.)
+        self.assertEqual(m.gcode.scripts.count('_PRINT_START_REHOME_Z'), 1)
+        self.assertEqual(he.target, 130.)       # untouched by the hold
+        text = '\n'.join(m.gcode.out)
+        self.assertIn('Build plate removed: fit it again, then press Start'
+                      ' the print', text)
+        self.assertIn('Start the print pressed', text)
+        self.assertIsNone(m.gate())
+        self.assertIsNone(m.m1.hold)
+
+    def test_no_press_ends_it_at_the_gate_timeout(self):
+        m, bed = self.pulled(gate_timeout=300.)
+        with self.assertRaises(CommandError) as e:
+            self.wait(m)
+        self.assertIn('Start the print was not pressed', str(e.exception))
+        self.assertNotIn('_PRINT_START_REHOME_Z', m.gcode.scripts)
+        self.assertEqual(bed.target, 0.)
+        self.assertIsNone(m.gate())
+
+    def test_pulled_again_while_holding_needs_a_new_press(self):
+        m, bed = self.pulled()
+        old = []
+        m.reactor.schedule(50., lambda: setattr(m.detector, 'present', False))
+        m.reactor.schedule(55., lambda: setattr(m.detector, 'present', True))
+        m.reactor.schedule(70., lambda: old.append(m.confirm(hold_id=1)))
+        m.reactor.schedule(80., m.confirm)
+        self.wait(m)
+        self.assertEqual(old[0]['reason'], 'stale')
+        self.assertEqual(m.m1.hold_seq, 2)
+        self.assertEqual(m.gcode.scripts.count('_PRINT_START_REHOME_Z'), 1)
+
+    def test_cancel_while_holding(self):
+        m, bed = self.pulled()
+        m.reactor.schedule(60., lambda: setattr(m.gcode, 'abort', 'cancel'))
+        with self.assertRaises(CommandError):
+            self.wait(m)
+        self.assertNotIn('_PRINT_START_REHOME_Z', m.gcode.scripts)
+        self.assertIsNone(m.gate())
+        self.assertIsNone(m.m1.hold)
 
 
 class TestNoPlateClearedGate(unittest.TestCase):
