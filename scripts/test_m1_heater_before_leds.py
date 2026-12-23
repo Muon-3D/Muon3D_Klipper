@@ -1707,6 +1707,41 @@ class CancelParkTests(_M1TestCase):
         self.assertEqual(unlock['changed_hotend_target'], 0)
 
 
+class CancelBeforeHomingTests(_M1TestCase):
+    """KAN-13020: a start cancelled while it waited for filament ran the
+    end-of-print park on a printer that had never homed."""
+
+    def test_nothing_homed_moves_nothing_and_raises_no_alarm(self):
+        m = self.m1
+        m.toolhead['homed_axes'] = ''
+        m.run('CANCEL_PRINT')
+        names = m.names()
+        self.assertEqual(m.print_stats['state'], 'cancelled')
+        for moved in ('G0', 'Z_PARK', 'CUT_FILAMENT'):
+            self.assertNotIn(moved, names)
+        self.assertEqual([r for r in m.responses if r.startswith('!!')], [])
+        self.assertTrue(any('not homed' in r for r in m.responses),
+                        m.responses)
+        # The rest of the end still happens.
+        self.assertIn('TURN_OFF_HEATERS', names)
+        self.assertIn('M84', names)
+        self.assertIn('_HOMING_CURRENT RESTORE=1', m.timeline)
+
+
+    def test_a_print_that_had_laid_plastic_still_reports(self):
+        m = self.m1
+        m.toolhead['homed_axes'] = ''
+        m.print_stats['filament_used'] = 12.5
+        m.raising_lines.add('G0 Z')
+        m.run('CANCEL_PRINT')
+        self.assertTrue(any('stopped early' in r for r in m.responses),
+                        m.responses)
+        self.assertTrue(m.printer.lookup_object('print_end_park')
+                        .get_status(0)['failed'])
+        m.responses[:] = [r for r in m.responses if not r.startswith('!!')]
+        self.log.records.clear()
+
+
 class RefusedCutStillParks(_M1TestCase):
     """KAN-3813: sloe, 17 Nov. The cut's Y tap stopped at 3.22, outside
     the -9.5 to -5.0 window (-3.5 to 1 since the Y frame moved +6), so the

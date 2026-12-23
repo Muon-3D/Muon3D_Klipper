@@ -28,6 +28,8 @@ class PrintEndPark:
         # Whether the last _PRINT_END_PARK was refused, and why.
         self.failed = False
         self.error = ''
+        # Nothing was homed, so the last park was not tried (KAN-13020)
+        self.unhomed = False
         # The rise in progress: where Z is going, at what speed (mm/s)
         self.rise_target = None
         self.rise_speed = None
@@ -46,9 +48,27 @@ class PrintEndPark:
                 'rising': self.rise_target is not None,
                 'rise_target': self.rise_target}
 
+    def _nothing_homed(self):
+        status = self._status_of('toolhead')
+        if status is None or status.get('homed_axes', 'xyz'):
+            return False
+        # A print that has laid plastic and then lost its axes is a real
+        # failure: the head may be at the part. That takes the park's own
+        # path, which reports it.
+        stats = self._status_of('print_stats') or {}
+        return not stats.get('filament_used', 0.)
+
     def cmd_PRINT_END_PARK(self, gcmd):
         self.failed = False
         self.error = ''
+        # A print cancelled or failed before it ever homed or printed. Nothing can
+        # move, and nothing is wrong: trying the park only raised "Must
+        # home axis first" and a warning to check the printer (KAN-13020).
+        self.unhomed = self._nothing_homed()
+        if self.unhomed:
+            gcmd.respond_info('PRINT_END: the printer is not homed, so the '
+                              'head is not parked')
+            return
         try:
             self.template.run_gcode_from_command()
         except self.printer.command_error as err:
@@ -170,13 +190,17 @@ class PrintEndPark:
         # clean end. It is a message, not a raised error: raising here
         # would end PRINT_END (and a CANCEL_PRINT around it) before its
         # cleanup, or fail a print that finished.
-        if not self.failed:
+        if not self.failed and not self.unhomed:
             return
         try:
             self.safe_template.run_gcode_from_command()
         except self.printer.command_error as err:
             gcmd.respond_info('PRINT_END: the safe park was refused too: '
                               '%s; cleanup will continue' % (err,))
+        if not self.failed:
+            # Not homed: the safe park still puts back the homing current
+            # and the contact guard, and there is nothing to report.
+            return
         # The macro's own words: "Error evaluating 'gcode_macro X:gcode':
         # gcode.CommandError: <text>" is down to <text>.
         reason = self.error.rsplit('CommandError: ', 1)[-1].strip()
