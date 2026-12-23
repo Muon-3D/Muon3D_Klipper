@@ -402,18 +402,18 @@ class GCodeDispatch:
         self.client_hold = None if allow is None else (allow, msg)
         if allow is not None:
             self.client_hold_count += 1
-    def run_pty_commands(self, commands):
+    def run_pty_commands(self, pending_commands):
         # The pseudo-terminal answers each line and has no script to refuse.
         # As before, except during a client hold and after one.
         holds = self.client_hold_count
         if self.client_hold is None:
             with self.mutex:
                 if self.client_hold_count == holds:
-                    self._process_commands(commands, origin='pty')
+                    self._process_commands(pending_commands, origin='pty')
                     return
             self._respond_error(HOLD_DROPPED_MSG)
             return
-        for line in commands:
+        for line in pending_commands:
             try:
                 self.run_client_script(line, 'pty')
             except CommandAbort as e:
