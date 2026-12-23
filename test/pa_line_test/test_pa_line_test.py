@@ -13,6 +13,8 @@ sample) whose printed PA is known, and with a synthetic first-order hot end:
 - ASA 255 C on the bed at mean 10 (b8 L10a): right way but on the floor.
 - A synthetic tau = 50 ms response is measured to within 2.5 ms.
 - The mode and material rules decide which PA is set and the log is written.
+- The analysis runs in a child process: its limit, its failures, and what
+  ends the wait for it.
 - PA_TEST_BEGIN / PA_TEST_END end to end on fake Klipper objects, and no
   failure inside them (a missing trapq, a broken collector) escapes: an
   exception there would shut the printer down or end the print.
@@ -21,11 +23,14 @@ sample) whose printed PA is known, and with a synthetic first-order hot end:
 """
 import gzip
 import json
+import logging
 import math
 import os
 import random
 import shutil
+import sys
 import tempfile
+import time
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +40,7 @@ AREA = math.pi * 1.75 ** 2 / 4
 
 def load_module():
     mod = types.ModuleType('pa_line_test')
+    mod.__file__ = os.path.abspath(SRC)
     exec(compile(open(SRC).read(), SRC, 'exec'), mod.__dict__)
     return mod
 
@@ -184,7 +190,61 @@ class Printer(object):
         return None
 
     def get_reactor(self):
-        return types.SimpleNamespace(monotonic=lambda: 0.)
+        if not hasattr(self, 'reactor'):
+            self.reactor = FakeReactor()
+        return self.reactor
+
+    def register_event_handler(self, event, cb):
+        self.events = getattr(self, 'events', {})
+        self.events.setdefault(event, []).append(cb)
+
+    def send_event(self, event):
+        for cb in self.events.get(event, []):
+            cb()
+
+    shutdown = False
+
+    def is_shutdown(self):
+        return self.shutdown
+
+    def invoke_shutdown(self):
+        self.shutdown = True
+        self.send_event('klippy:shutdown')
+
+
+class FakeReactor(object):
+    """Real time; timers run only while something pauses."""
+    NEVER = 9999999999999999.
+
+    def __init__(self):
+        self.timers = []
+
+    def monotonic(self):
+        return time.monotonic()
+
+    def register_timer(self, cb, waketime):
+        timer = [cb, waketime]
+        self.timers.append(timer)
+        return timer
+
+    def unregister_timer(self, timer):
+        self.timers.remove(timer)
+
+    def pause(self, waketime):
+        while True:
+            now = time.monotonic()
+            for timer in list(self.timers):
+                if timer in self.timers and timer[1] <= now:
+                    timer[1] = timer[0](now)
+            if now >= waketime:
+                return now
+            time.sleep(.005)
+
+    def drain(self, limit=60.):
+        end = time.monotonic() + limit
+        while self.timers:
+            assert time.monotonic() < end, 'timer never ended'
+            self.pause(time.monotonic() + .02)
 
 
 def make(opts):
@@ -197,13 +257,24 @@ def decide(opts, material, measured, default_pa=0.06, mode=None):
     try:
         opts = dict(opts, log_dir=tmp)
         t, printer = make(opts)
-        s = {'material': material, 'mode': mode or t.mode, 'no_apply': False,
-             'default_pa': default_pa, 'pa_before': 0.076}
-        rec = {'time': 0., 'material': material, 'kind': 'bed',
-               'result': 'passed' if measured else 'failed',
-               'measured_pa': measured, 'chosen_mean': 5.}
-        g = Gcmd({})
-        t._finish(g, s, rec, [(0., 1)], [(0., 1., 1., 0.)], measured)
+        mode = mode or t.mode
+        job = {'no_apply': False, 'default_pa': default_pa,
+               'pa_before': 0.076, 'log_dir': tmp, 'log_keep': 200,
+               'apply': mode == 'apply' and material in t.apply_materials,
+               'samples': [(0., 1)], 'moves': [(0., 1., 1., 0.)],
+               'area': AREA, 'press_dir': -1., 'floor': None,
+               'cfg': pa.DEFAULT_CFG, 'factor': 1., 'pa_min': t.pa_min,
+               'pa_max': t.pa_max,
+               'record': {'time': 0., 'material': material, 'kind': 'bed'}}
+        real = pa.analyse
+        chosen = {'lag': measured, 'mean': 5.} if measured else None
+        pa.analyse = lambda *a: ([], chosen)
+        try:
+            rec = pa.run_job(job)
+        finally:
+            pa.analyse = real
+        printer.scripts.append('SET_PRESSURE_ADVANCE ADVANCE=%.4f'
+                               % rec['pa_used'])
         idx = open(os.path.join(tmp, 'index.jsonl')).read().splitlines()
         assert len(idx) == 1 and json.loads(idx[0])['pa_source']
         files = [f for f in os.listdir(tmp) if f.endswith('.json.gz')]
@@ -305,17 +376,25 @@ class E2EPrinter(Printer):
                 'motion_report': self.mr}.get(name, default)
 
 
-def e2e(attr='dtrapqs', fail=False):
+def e2e(attr='dtrapqs', fail=False, mode='shadow', setup=None):
     samples, moves, pdir, floor = fixture('petg_free_t24_purge2')
     printer = E2EPrinter(samples, moves, attr, fail)
     tmp = tempfile.mkdtemp()
-    t = pa.PALineTest(Config(printer, {'mode': 'shadow', 'log_dir': tmp,
+    t = pa.PALineTest(Config(printer, {'mode': mode, 'log_dir': tmp,
+                                       'apply_materials': 'PETG',
                                        'floor_counts': str(floor)}))
+    if setup:
+        setup(t, printer)
     try:
         begin = Gcmd({'MATERIAL': 'petg', 'DEFAULT_PA': '0.062'})
         printer.handlers['PA_TEST_BEGIN'](begin)
         end = Gcmd({})
+        t0 = time.monotonic()
         printer.handlers['PA_TEST_END'](end)
+        t.end_took = time.monotonic() - t0
+        t.scripts_at_return = list(printer.scripts)
+        printer.get_reactor().drain()
+        assert not t.children
         files = os.listdir(tmp)
         idx = []
         if 'index.jsonl' in files:
@@ -353,6 +432,167 @@ def test_e2e_collector_failure_does_not_raise():
     assert t.get_status(0.)['result'] == 'error'
     assert printer.scripts[-1] == 'SET_PRESSURE_ADVANCE ADVANCE=0.0620'
     assert 'error' in end.said[-1]
+
+# --- the child process ---------------------------------------------------
+def python_child(code):
+    return [sys.executable, '-I', '-S', '-c', code]
+
+
+SLEEPER = 'import time; time.sleep(60)'
+DEFAULT = 'SET_PRESSURE_ADVANCE ADVANCE=0.0620'
+
+
+def child_of(code, **more):
+    def setup(t, printer):
+        t.child_cmd = python_child(code)
+        for k, v in more.items():
+            setattr(t, k, v)
+    return setup
+
+
+class Warnings(logging.Handler):
+    def __enter__(self):
+        self.lines = []
+        logging.getLogger().addHandler(self)
+        return self.lines
+
+    def __exit__(self, *a):
+        logging.getLogger().removeHandler(self)
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+
+
+def test_apply_uses_the_child_result():
+    printer, t, end, idx, files = e2e(mode='apply')
+    assert idx[0]['result'] == 'passed', idx
+    assert idx[0]['pa_source'] == 'measured' and len(idx) == 1
+    want = 'SET_PRESSURE_ADVANCE ADVANCE=%.4f' % idx[0]['measured_pa']
+    assert t.scripts_at_return[-1] == want, t.scripts_at_return
+    assert any(f.endswith('.json.gz') for f in files), files
+
+
+def test_shadow_does_not_wait():
+    printer, t, end, idx, files = e2e(
+        setup=child_of(SLEEPER, background_limit=1.))
+    assert t.end_took < 0.9, t.end_took
+    assert t.scripts_at_return[-1] == DEFAULT
+    assert idx[0]['result'] == 'error', idx
+    assert t.get_status(0.)['result'] == 'error'
+
+
+def check_default(end, idx, t, printer, warnings, text):
+    assert printer.scripts[-1] == DEFAULT, printer.scripts
+    assert idx[0]['result'] == 'error' and text in idx[0]['reason'], idx
+    assert len(warnings) == 1 and text in warnings[0], warnings
+
+
+def test_slow_child_hits_the_limit():
+    ticks = []
+
+    def setup(t, printer):
+        t.child_cmd, t.wait_limit = python_child(SLEEPER), 0.6
+        r = printer.get_reactor()
+
+        def tick(now):
+            ticks.append(now)
+            return now + .05
+        t.tick = r.register_timer(tick, 0.)
+        handler = printer.handlers['PA_TEST_END']
+
+        def end(gcmd):
+            handler(gcmd)
+            r.unregister_timer(t.tick)
+        printer.handlers['PA_TEST_END'] = end
+    with Warnings() as w:
+        printer, t, end, idx, files = e2e(mode='apply', setup=setup)
+    assert 0.6 <= t.end_took < 3., t.end_took
+    assert len(ticks) >= 5, ticks       # the reactor kept running
+    check_default(end, idx, t, printer, w, 'took longer')
+
+
+def test_crash_garbage_and_failed_start():
+    for cmd, text in (
+            (python_child('raise SystemExit(3)'), 'exit 3'),
+            (python_child('print("nonsense")'), 'Expecting value'),
+            (python_child('print(\'{"result": "passed"}\')'), 'measured_pa'),
+            ([os.path.join(HERE, 'no-such-program')], 'could not start')):
+        def setup(t, printer):
+            t.child_cmd = cmd
+        with Warnings() as w:
+            printer, t, end, idx, files = e2e(mode='apply', setup=setup)
+        check_default(end, idx, t, printer, w, text)
+
+
+def during_wait(action):
+    """PA_TEST_END with a child that never ends; action runs 0.2 s in."""
+    seen = {}
+
+    def setup(t, printer):
+        t.child_cmd = python_child(SLEEPER)
+        r = printer.get_reactor()
+
+        def fire(now):
+            seen['child'] = t.children[0]
+            seen['at'] = now
+            action(printer)
+            return r.NEVER
+
+        def begin_hook(gcmd, fn=printer.handlers['PA_TEST_BEGIN']):
+            fn(gcmd)
+            seen['timer'] = r.register_timer(fire, r.monotonic() + .2)
+
+        def end_hook(gcmd, fn=printer.handlers['PA_TEST_END']):
+            fn(gcmd)
+            r.unregister_timer(seen['timer'])
+        printer.handlers['PA_TEST_BEGIN'] = begin_hook
+        printer.handlers['PA_TEST_END'] = end_hook
+    printer, t, end, idx, files = e2e(mode='apply', setup=setup)
+    assert t.end_took < 3., t.end_took
+    seen['child'].proc.wait(5.)
+    return printer, t, end, idx
+
+
+def test_shutdown_during_wait_kills_the_child():
+    def stop(printer):
+        printer.invoke_shutdown()
+    printer, t, end, idx = during_wait(stop)
+    assert printer.scripts == ['SET_PRESSURE_ADVANCE ADVANCE=0.0010']
+    assert not idx and not end.said
+
+
+def test_pause_ends_the_wait():
+    printer, t, end, idx = during_wait(
+        lambda p: p.send_event('pause_resume:stop_requested'))
+    assert printer.scripts[-1] == DEFAULT
+    assert 'cancel or pause' in idx[0]['reason'], idx
+
+
+def test_cancel_ends_the_wait():
+    def cancel(printer):
+        sd = types.SimpleNamespace(is_cancel_pending=lambda: True)
+        found = printer.lookup_object
+        printer.lookup_object = (lambda name, default=None:
+                                 sd if name == 'virtual_sdcard'
+                                 else found(name, default))
+    printer, t, end, idx = during_wait(cancel)
+    assert printer.scripts[-1] == DEFAULT
+    assert 'cancel or pause' in idx[0]['reason'], idx
+
+
+def test_child_gets_no_inherited_descriptors():
+    tmp = tempfile.TemporaryFile()
+    os.set_inheritable(tmp.fileno(), True)
+    probe = ('import os, sys\n'
+             'try:\n os.fstat(%d); sys.exit(7)\n'
+             'except OSError:\n sys.exit(0)\n' % tmp.fileno())
+    child = pa.Child(python_child(probe), {})
+    try:
+        assert child.proc.wait(30.) == 0, child.proc.returncode
+    finally:
+        child.close()
+        tmp.close()
+
 
 if __name__ == '__main__':
     n = 0

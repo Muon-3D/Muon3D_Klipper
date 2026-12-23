@@ -45,8 +45,11 @@ class PauseResume:
         # PRINT_START in progress holds for minutes.  Stop it first.
         if self.is_sd_active():
             self.v_sd.request_cancel()
+        self.printer.send_event("pause_resume:stop_requested")
         self.gcode.run_script("CANCEL_PRINT")
     def _handle_pause_request(self, web_request):
+        # A command that is waiting on optional work can give up early.
+        self.printer.send_event("pause_resume:stop_requested")
         self.gcode.run_script("PAUSE")
     def _handle_resume_request(self, web_request):
         self.gcode.run_script("RESUME")
