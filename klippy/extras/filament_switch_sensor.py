@@ -101,6 +101,12 @@ class RunoutHelper:
         # runout mid-print, and an insert during one was ignored.
         m1 = self.printer.lookup_object("m1_machine", None)
         if m1 is not None:
+            if m1.start_waiting():
+                # KAN-13018: a print start waits for a person. Filament that
+                # goes in is grabbed by the start gate, and filament that
+                # comes out is on its checklist: not a runout, which would
+                # pause the print later, once it runs.
+                return
             is_printing = m1.file_printing(now)
         else:
             idle_timeout = self.printer.lookup_object("idle_timeout")

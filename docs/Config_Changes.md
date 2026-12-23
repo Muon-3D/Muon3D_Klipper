@@ -8,6 +8,13 @@ All dates in this document are approximate.
 
 ## Changes
 
+20261223: (Muon) `MACHINE_WAIT_READY` and PRINT_START's bed wait no longer
+continue by themselves after a missing part was fitted. They ask, and wait for
+the `m1_machine/confirm_start` request. PRINT_START outside a print file is
+refused. `MACHINE_REQUIRE WAIT=` no longer waits for a part to be fitted. A print
+start or a resume from the API server that cannot run within 5 seconds fails
+instead of running later.
+
 20260207: The low-level i2c behavior of sx1509 and uc1701 devices has
 changed. Previously an i2c error would result in a shutdown, and now
 i2c errors when communicating with these devices will only generate

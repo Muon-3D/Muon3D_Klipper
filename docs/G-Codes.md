@@ -1823,15 +1823,24 @@ The following commands are available when an
 
 #### MACHINE_WAIT_READY
 `MACHINE_WAIT_READY [ACTION=print] [TIMEOUT=<seconds>] [SETTLE=<seconds>]`:
-Wait until nothing ACTION needs is missing, showing one prompt that lists
-every missing item and updates as they are fixed. Continues by itself once
-everything has held for SETTLE seconds. Fails at once on a latched fault
-(its acknowledgement is a gcode command that cannot run during the wait),
-after TIMEOUT, or when a print cancel aborts it. PRINT_START runs it first.
+Return at once if nothing ACTION needs is missing. Otherwise wait, with the
+heaters off, for every missing item (status `gate`, see
+[m1_machine](Config_Reference.md#m1_machine)). Once everything has held for
+SETTLE seconds and a person was needed for that, ask "Is the plate empty?"
+and continue only when the
+[m1_machine/confirm_start](API_Server.md#m1_machineconfirm_start) request says
+yes; fitting a part is not an answer, and a part that goes missing withdraws
+the question. A wait for the printer itself (bed power back from a dropout, a
+sensor's first reading) of at most 15 seconds continues without asking. Fails
+at once on a latched fault (its acknowledgement is a gcode command that cannot
+run during the wait) and for ACTION=print outside a print file, and later after
+TIMEOUT or when a print cancel aborts it. PRINT_START runs it first.
 
 #### MACHINE_REQUIRE
 `MACHINE_REQUIRE ACTION=<action> [WAIT=<seconds>]`: Fail unless nothing
-ACTION needs is missing, after waiting up to WAIT seconds (at most 10). For
+ACTION needs is missing, after waiting up to WAIT seconds (at most 10) for
+what clears by itself, such as bed power that is starting. A missing part
+fails at once. For
 `ACTION=resume` on a paused print the checklist prompt then follows the
 machine and offers Resume once it is complete. RESUME runs it first.
 
@@ -1841,7 +1850,8 @@ Like TEMPERATURE_WAIT, but fails when the heater's target drops below
 MINIMUM or what it heats goes away: for `heater_bed` the plate or the locked
 column, for the hot end the toolhead, its sensor, or the fan. With REHOME, a
 plate pulled during the wait (or before it, with the plate height lost) is
-waited out instead: once the plate is back the heater's target is set again
+waited out instead, as MACHINE_WAIT_READY does it, with the hot end off too and
+the same question: after the yes the targets are set again, the hot end warms up
 and the macro runs to home Z again. PRINT_START's first bed wait uses it.
 
 #### MACHINE_PAUSED

@@ -24,7 +24,8 @@
 #   * MACHINE_WAIT_READY is the start gate: PRINT_START calls it first, and it
 #     waits, with a live checklist in status (gate) and the console, until
 #     everything a print needs is there. It does not fail on the first
-#     missing item.
+#     missing item. If a person was needed for that it then asks, and goes on
+#     only with a yes (THE QUESTION, below).
 #   * MACHINE_REQUIRE is the resume gate: it refuses, with the same checklist,
 #     and the checklist then follows the machine while it stays paused.
 #   * MACHINE_HEAT_WAIT is a heater wait that ends with an error when the thing
@@ -42,15 +43,37 @@
 #     virtual_sdcard, heater safety with heaters/verify_heater, the bed
 #     interlock with z_power. Those are Klipper's, and they work.
 #
+# THE QUESTION (KAN-13018). Whoever asked for a print that then waited may be
+# elsewhere by the time the last part is fitted, and the plate may not be empty.
+# So once everything has been in place for settle_time the gate asks "Is the
+# plate empty?" (gate.state 'confirm') and goes on only with a yes to that
+# question. Fitting a part is not an answer.
+#   * A question has an id (gate.confirm_id) and the yes names it. It is new
+#     for every question, and a part that goes missing withdraws the question,
+#     so a yes counts once, for this print and this wait only.
+#   * No yes: the gate's timeout ends the print start.
+#   * A start with nothing missing is not asked: the client just did.
+#   * Until the yes the printer is cold and still. The heaters are held at 0,
+#     PAUSE has nothing to pause, and ending the start (cancel, timeout, a
+#     fault) neither parks nor stows (holding_still, read by print.cfg and
+#     position.cfg).
+#   * A plate pulled during PRINT_START and put back is the same wait
+#     (_plate_back).
+#
 # THE GCODE LOCK. A blocking command holds Klipper's gcode mutex, so a
 # prompt button (which sends gcode) cannot run while MACHINE_WAIT_READY waits.
-# The gate therefore continues by itself once everything has been present
-# for settle_time, and it is stopped by the print cancel every interface
-# already has (pause_resume/cancel, which aborts the running PRINT_START,
-# KAN-382), by its timeout, or by a latched fault, which it refuses at once
-# because the acknowledgement is itself a gcode command. Resume does not
-# block for the same reason: a paused print has no file line to abort.
+# The yes is therefore a request of its own, m1_machine/confirm_start, which
+# does not take the mutex. The gate is stopped by the print cancel every
+# interface already has (pause_resume/cancel, which aborts the running
+# PRINT_START, KAN-382), by its timeout, or by a latched fault, which it
+# refuses at once because the acknowledgement is itself a gcode command. What
+# else a client sends while the gate waits is refused rather than queued, or it
+# would run in the print or right after a cancel; runs_while_waiting() names
+# what still works. Resume does not block for the same reason: a paused print
+# has no file line to abort.
 import logging
+import os
+import uuid
 
 # --- Reason codes --------------------------------------------------------
 # The UI owns the wording (ADR 0051); these are the default English texts
@@ -78,8 +101,38 @@ REASONS = {
     'bed_power_fault': "Bed power fault: check the bed and its cable, then"
                        " run Z_POWER_RESET",
     'fan_fault': "Hot-end fan fault: check the fan, then press Fan checked",
+    'start_unconfirmed': "Is the plate empty? Start the print or cancel it",
 }
 ORDER = list(REASONS)
+
+# In place of the checklist while the gate waits for the yes, so that a client
+# that reads only gate.missing still sees a start that waits.
+START_UNCONFIRMED = 'start_unconfirmed'
+QUESTION = "Is the plate empty?"
+
+# A wait for the printer itself (below) is not asked about, unless it took
+# longer than this: by then nobody expects the start any more.
+START_LIMIT = 15.
+
+# What can clear without anybody touching the printer.
+SELF_CLEARING = ('column_reading', 'plate_unknown', 'hotend_detecting',
+                 'bed_power_starting')
+
+NO_FILE = "PRINT_START belongs to a print file. Start a file to print."
+HOLD_TEXT = ("The printer is waiting to start a print. Start or cancel that"
+             " print first.")
+
+# What a client may still send while a print start waits: heaters off, lights,
+# questions and messages. Nothing that heats, moves or changes the print.
+WAITING_COMMANDS = frozenset((
+    'M105', 'M114', 'M115', 'M107', 'M117', 'M118', 'STATUS', 'HELP', 'ECHO',
+    'GET_POSITION', 'QUERY_ENDSTOPS', 'QUERY_PROBE', 'QUERY_FILAMENT_SENSOR',
+    'MACHINE_STATUS', 'Z_POWER_STATUS', 'SET_DISPLAY_TEXT', 'RESPOND',
+    'BED_PROMPT_CLOSE', 'TURN_OFF_HEATERS', 'SET_LED'))
+# With the parameter that must be 0 (left out is 0)
+HEATER_OFF_COMMANDS = {
+    'M104': 'S', 'M109': 'S', 'M140': 'S', 'M190': 'S', 'M141': 'S',
+    'M191': 'S', 'SET_HEATER_TEMPERATURE': 'TARGET'}
 
 # The macro the start gate runs to grab filament inserted while it waits.
 GATE_GRAB_MACRO = '_GATE_FILAMENT_GRAB'
@@ -116,8 +169,9 @@ REQUIRES = {
 # mesh on, a pull pauses the print as before (Harry, 2026-12-02).
 PLATE_PULL_RECOVERABLE = ('start', 'home', 'wipe', 'home_z', 'resonance',
                           'save_config')
-# What a plate pull in those phases waits for before the start carries on.
-PLATE_BACK_ITEMS = ('column_', 'plate_', 'bed_power_')
+# The hot end goes off for that wait too. It is back when it is this close (C)
+# to the target it had: 5 C is about 1 um of nozzle length.
+HOTEND_BACK_BAND = 5.
 
 # Pause reasons this module shows the prompt for. The others have their
 # own flow: 'user' needs none, 'filament_out' and 'fan_fault' keep the
@@ -227,6 +281,29 @@ def activity(ps_state, is_paused, gate, preparing, faults, moving):
     return 'idle'
 
 
+def needs_person(miss, c):
+    """Whether the start may go on by itself once `miss` is empty (False), or
+    a person was needed (True). Only what the printer does on its own counts
+    as False: a sensor's first reading, and bed power coming back from a
+    dropout. Bed power that comes up in any other state does so because the
+    plate, the column or the toolhead was just fitted; a hot end is being
+    detected because the toolhead was."""
+    return any(m not in SELF_CLEARING or m == 'hotend_detecting'
+               or (m == 'bed_power_starting'
+                   and c.get('bed_power') != 'recovering') for m in miss)
+
+
+def runs_while_waiting(name, params):
+    """Whether a client's command, as Klipper parsed it, may run while a
+    print start waits."""
+    if name in HEATER_OFF_COMMANDS:
+        try:
+            return float(params.get(HEATER_OFF_COMMANDS[name], 0.)) == 0.
+        except ValueError:
+            return False
+    return name in WAITING_COMMANDS or name.startswith('LED_')
+
+
 def _duration(seconds):
     """'15 min' or '90 s', for the wait timeouts' error text."""
     if seconds >= 120:
@@ -302,11 +379,17 @@ class M1Machine:
         self.toolhead_connects = 0     # MACHINE_TOOLHEAD_CONNECTED calls
         self.toolhead_dropped = False  # disconnected since the last one
         self.toolhead_hotplug = False  # the last connect was a plug-in
-        self.gate = None               # {'action', 'missing', 'since'}
+        self.gate = None               # the start that waits, _wait_for_yes
+        self.holding_still = False     # no yes yet: no heat, no motion
+        self.last_yes = None           # the id of the yes that started it
+        self.v_sd = self.display = None
+        self.waiting_text = None       # what _show_waiting last showed
         self.prompt = None             # what this module last showed
         self.resume_refused = False    # MACHINE_REQUIRE showed the checklist
         printer.register_event_handler('klippy:connect', self._connect)
         printer.register_event_handler('klippy:ready', self._ready)
+        printer.register_event_handler('virtual_sdcard:reset_file',
+                                       self._new_file)
         for name, func in (
                 ('MACHINE_WAIT_READY', self.cmd_MACHINE_WAIT_READY),
                 ('MACHINE_REQUIRE', self.cmd_MACHINE_REQUIRE),
@@ -320,6 +403,10 @@ class M1Machine:
             self.gcode.register_command(name, func,
                                         desc=getattr(self, 'cmd_%s_help'
                                                      % (name,)))
+        webhooks = printer.lookup_object('webhooks', None)
+        if webhooks is not None:
+            webhooks.register_endpoint('m1_machine/confirm_start',
+                                       self._handle_confirm_start)
 
     @staticmethod
     def _wipe_fan_off_temp(config):
@@ -347,10 +434,18 @@ class M1Machine:
         self.fan_modes = lo('fan_modes', None)
         self.heaters = lo('heaters', None)
         self.start_mark = lo('gcode_macro _PRINT_START_MARK', None)
+        self.v_sd = lo('virtual_sdcard', None)
+        self.display = lo('display_status', None)
 
     def _ready(self):
         self.ready_time = self.reactor.monotonic()
         self.reactor.register_timer(self._poll, self.reactor.NOW)
+
+    def _new_file(self):
+        # A start that ended without a yes stays "still" until the next file,
+        # so that a cancel pressed on it afterwards does not move either.
+        self.holding_still = False
+        self.last_yes = None
 
     # --- Reading the machine ------------------------------------------------
     def _status_of(self, obj, eventtime):
@@ -389,6 +484,18 @@ class M1Machine:
         the plate pull mean by "printing" (B-2), never toolhead motion."""
         return (self.ps_state(eventtime) == 'printing'
                 and not self.is_paused())
+
+    def start_waiting(self):
+        """A print start waits for a person. The file counts as printing, but
+        a part or filament that comes and goes now is the gate's to see: it is
+        no runout and nothing to pause."""
+        return self.gate is not None
+
+    def _from_file(self, eventtime):
+        """The command running now is a line of the print file."""
+        if self.v_sd is not None:
+            return self.v_sd.is_cmd_from_sd()
+        return self.ps_state(eventtime) in ('printing', 'paused')
 
     def conditions(self, eventtime):
         c = {}
@@ -453,7 +560,10 @@ class M1Machine:
 
     def plate_pull_recoverable(self):
         """bed_removal_detector: whether a plate pull now is PRINT_START's
-        to put right (no pause), see PLATE_PULL_RECOVERABLE."""
+        to put right (no pause), see PLATE_PULL_RECOVERABLE. At the gate,
+        before the first phase, it always is."""
+        if self.gate is not None:
+            return True
         if self.start_mark is None:
             return False
         phase = getattr(self.start_mark, 'variables', {}).get('phase')
@@ -517,6 +627,8 @@ class M1Machine:
     def _job_state_changed(self, old, new):
         if new in ('printing',) and old not in ('printing', 'paused'):
             # A new job. Its targets and pause record start empty.
+            if self.gate is None:
+                self.holding_still = False
             self.job_targets = {'bed': 0., 'hotend': 0.}
             self._clear_pause()
         elif new in ('complete', 'cancelled', 'error', 'standby') \
@@ -672,28 +784,47 @@ class M1Machine:
 
     cmd_MACHINE_WAIT_READY_help = (
         "Wait until the machine is ready for ACTION (print), with a live"
-        " checklist")
+        " checklist, and ask before going on if a person was needed")
     def cmd_MACHINE_WAIT_READY(self, gcmd):
         action = self._action(gcmd)
         timeout = gcmd.get_float('TIMEOUT', self.gate_timeout, minval=0.)
         if self.batch:
             return
         settle = gcmd.get_float('SETTLE', self.settle_time, minval=0.)
+        eventtime = self.reactor.monotonic()
+        if action == 'print' and not self._from_file(eventtime):
+            # With no file there is no job: nothing shows that it runs,
+            # nothing can cancel it, and it ends hot with nothing to print.
+            raise gcmd.error(NO_FILE)
+        self.holding_still = False
+        self.last_yes = None
+        miss = missing(action, self.conditions(eventtime))
+        if not miss:
+            return
+        self._refuse_latched(gcmd, action, miss)
+        if self.ps_state(eventtime) not in ('printing', 'paused'):
+            # Without a job nothing could cancel the wait
+            raise gcmd.error("Cannot %s: %s" % (
+                action, "; ".join(checklist_lines(miss))))
+        self._wait_for_yes(gcmd, action, timeout, settle)
+        gcmd.respond_info("Ready to %s" % (action,))
+
+    def _wait_for_yes(self, gcmd, action, timeout, settle, ask=False,
+                      stops=()):
+        """Wait, cold and still, until everything `action` needs is there,
+        and then for a yes if a person was needed (see THE QUESTION). With
+        `ask` one was needed before the wait began. Anything in `stops` ends
+        the start instead of being waited for."""
         reactor = self.reactor
         start = eventtime = reactor.monotonic()
         c = self.conditions(eventtime)
         miss = missing(action, c)
-        if not miss:
-            return
-        self._refuse_latched(gcmd, action, miss)
-        # Run by hand from the console there is no job to be cancelled.
         in_job = self.ps_state(eventtime) in ('printing', 'paused')
-        self.gate = {'action': action, 'missing': miss, 'since': start,
-                     'timeout': timeout,
+        self.gate = {'action': action, 'state': 'waiting', 'missing': miss,
+                     'file': self._print_file(eventtime), 'confirm_id': None,
+                     'confirmed': False, 'since': start, 'timeout': timeout,
                      'deadline': start + timeout if timeout else None}
-        gcmd.respond_info("Waiting to %s: %s"
-                          % (action, "; ".join(checklist_lines(miss))))
-        self._run_led('LED_WARNING')
+        self.holding_still = True
         check_abort = getattr(self.gcode, 'check_abort', None)
         met_since = None
         # Filament inserted while the gate waits is grabbed here: the
@@ -704,11 +835,18 @@ class M1Machine:
         grab_pending = 'filament_absent' in miss
         grab_failed = False
         try:
+            self.gcode.set_client_hold(runs_while_waiting, HOLD_TEXT)
+            if miss:
+                gcmd.respond_info("Waiting to %s: %s" % (
+                    action, "; ".join(checklist_lines(miss))))
+            self._show_waiting()
+            self._run_led('LED_WARNING')
             while True:
                 if self.printer.is_shutdown():
                     raise gcmd.error("Shutdown while waiting to %s"
                                      % (action,))
                 if check_abort is not None:
+                    # Before the yes is looked at: a cancel wins
                     check_abort()
                 if in_job and self.ps_state(eventtime) not in (
                         'printing', 'paused'):
@@ -730,34 +868,134 @@ class M1Machine:
                     miss = sorted(miss + ['filament_not_grabbed'],
                                   key=ORDER.index)
                 self._refuse_latched(gcmd, action, miss)
-                if miss != self.gate['missing']:
-                    self.gate['missing'] = miss
-                    if miss:
-                        gcmd.respond_info("Still waiting: %s" % (
-                            "; ".join(checklist_lines(miss)),))
+                gone = [m for m in miss if m in stops]
+                if gone:
+                    raise gcmd.error("The print start stopped: %s" % (
+                        "; ".join(checklist_lines(gone)),))
+                ask = (ask or needs_person(miss, c)
+                       or eventtime - start > START_LIMIT)
+                if ask:
+                    self._hold_cold(gcmd)
                 # No prompt here: the panel shows the gate itself from
                 # status (m1_machine.gate), and a button-less macro prompt
                 # renders with Resume and Cancel buttons. The console has
-                # the checklist (respond_info above).
+                # the checklist (respond_info).
+                if miss or self.gate['state'] == 'waiting':
+                    self._gate_waits_for(gcmd, miss)
                 if miss:
                     met_since = None
-                else:
-                    if met_since is None:
-                        met_since = eventtime
+                elif met_since is None:
+                    met_since = eventtime
+                    if not ask:
                         gcmd.respond_info("Starting in %d seconds"
                                           % (round(settle),))
-                    if eventtime - met_since >= settle:
+                if met_since is not None and eventtime - met_since >= settle:
+                    if not ask or self.gate['confirmed']:
                         break
+                    self._ask(gcmd)
                 if timeout and eventtime - start >= timeout:
-                    raise gcmd.error(
-                        "Not ready to %s after %d min: %s" % (
-                            action, timeout // 60,
-                            "; ".join(checklist_lines(miss))))
+                    raise gcmd.error("Not ready to %s after %d min: %s" % (
+                        action, timeout // 60,
+                        "; ".join(checklist_lines(miss)) or
+                        "nobody confirmed that the plate is empty"))
                 eventtime = reactor.pause(eventtime + self.poll_time)
+            # Only here: every other way out leaves the printer still
+            self.last_yes = self.gate['confirm_id']
+            self.holding_still = False
         finally:
             self.gate = None
+            self.gcode.set_client_hold(None)
+            self._show_waiting()
             self._end_prompt('gate')
-        gcmd.respond_info("Ready to %s" % (action,))
+
+    def _print_file(self, eventtime):
+        if self.print_stats is None:
+            return ''
+        return self._status_of(self.print_stats, eventtime).get(
+            'filename') or ''
+
+    def _gate_waits_for(self, gcmd, miss):
+        g = self.gate
+        if g['state'] == 'waiting' and g['missing'] == miss:
+            return
+        # A question that was up is withdrawn, and a yes to it with it
+        g.update(state='waiting', missing=miss, confirm_id=None,
+                 confirmed=False)
+        if miss:
+            gcmd.respond_info("Still waiting: %s"
+                              % ("; ".join(checklist_lines(miss)),))
+        self._show_waiting()
+
+    def _ask(self, gcmd):
+        g = self.gate
+        if g['state'] == 'confirm':
+            return
+        g.update(state='confirm', missing=[START_UNCONFIRMED],
+                 confirm_id=uuid.uuid4().hex[:12], confirmed=False)
+        gcmd.respond_info(self._gate_message())
+        self._show_waiting()
+
+    def _gate_message(self):
+        """The wait in one plain sentence or two."""
+        g = self.gate
+        name = os.path.basename(g['file']) or "the print"
+        if g['state'] == 'confirm':
+            return ("Everything is in place. %s Start %s or cancel it."
+                    % (QUESTION, name))
+        return "Waiting to start %s: %s" % (
+            name, "; ".join(checklist_lines(g['missing'])) or "one moment")
+
+    def _show_waiting(self):
+        # The display message (M117), for a client that does not know the gate
+        if self.display is None:
+            return
+        g = self.gate
+        shown, self.waiting_text = self.waiting_text, (
+            self._gate_message() if g is not None else None)
+        if g is not None:
+            self.display.message = self.waiting_text
+        elif self.display.message == shown:
+            self.display.message = None
+
+    def _hold_cold(self, gcmd):
+        # Heat from before the start (a preheat, a queued job's bed) or, in
+        # _plate_back, from the start itself
+        for name in ('heater_bed', self.hotend_name):
+            heater = self._heater(name)
+            if heater is None or self._target(name) <= 0.:
+                continue
+            self.heaters.set_temperature(heater, 0.)
+            gcmd.respond_info("%s off while the print start waits" % (name,))
+
+    def _handle_confirm_start(self, web_request):
+        self.confirm_start(web_request.get_str('id'))
+
+    def confirm_start(self, confirm_id):
+        """The yes to the question `confirm_id`. It is only noted here; the
+        gate acts on it, if everything is still in place when it looks."""
+        error = self.printer.command_error
+        g = self.gate
+        if g is None:
+            if confirm_id and confirm_id == self.last_yes:
+                # The same yes again: a retry, or two people at once
+                return
+            raise error("No print is waiting for an answer.")
+        if self.v_sd is not None and self.v_sd.is_cancel_pending():
+            raise error("This print is being cancelled.")
+        miss = g['missing']
+        if g['state'] == 'confirm':
+            # The gate looks twice a second; a part may just have gone
+            miss = missing(g['action'],
+                           self.conditions(self.reactor.monotonic()))
+        if miss:
+            raise error("Something is missing again: %s"
+                        % ("; ".join(checklist_lines(miss)),))
+        if g['state'] != 'confirm' or confirm_id != g['confirm_id']:
+            raise error("That question is no longer open. Answer the one the"
+                        " printer shows now.")
+        if not g['confirmed']:
+            logging.info("m1_machine: start confirmed (%s)", confirm_id)
+        g['confirmed'] = True
 
     def _gate_grab_filament(self, gcmd):
         """Wind in filament inserted at the start gate (filament.cfg's
@@ -814,8 +1052,11 @@ class M1Machine:
         while True:
             c = self.conditions(eventtime)
             miss = missing(action, c)
+            # WAIT rides out what clears by itself. A part a person has to
+            # fit is refused at once, and Resume is pressed again once it is
+            # there: as at the start, fitting it is not the answer.
             if not miss or eventtime >= deadline \
-                    or any(m in REFUSE for m in miss):
+                    or any(m not in SELF_CLEARING for m in miss):
                 break
             eventtime = self.reactor.pause(eventtime + 0.2)
         if not miss:
@@ -835,16 +1076,20 @@ class M1Machine:
         heater = self._heater(name)
         if heater is None:
             raise gcmd.error("Unknown heater '%s'" % (name,))
-        stops = HEAT_STOPS.get(name, HEAT_STOPS['extruder'])
         if self.batch:
             return
         timeout = gcmd.get_float('TIMEOUT', self.heat_timeout, minval=0.)
         # REHOME=<macro>: a plate pull during the wait is waited out, not an
-        # error. Once the plate is back the target is put back and the macro
-        # homes Z again (the plate height went with the plate). PRINT_START's
-        # first bed wait uses it, together with bed_removal_detector not
-        # pausing in PLATE_PULL_RECOVERABLE.
-        rehome = gcmd.get('REHOME', '')
+        # error. Once the plate is back and a person said yes (_plate_back)
+        # the target is put back and the macro homes Z again (the plate
+        # height went with the plate). PRINT_START's first bed wait uses it,
+        # together with bed_removal_detector not pausing in
+        # PLATE_PULL_RECOVERABLE.
+        self._heat_wait(gcmd, name, heater, minimum, timeout,
+                        gcmd.get('REHOME', ''))
+
+    def _heat_wait(self, gcmd, name, heater, minimum, timeout, rehome=''):
+        stops = HEAT_STOPS.get(name, HEAT_STOPS['extruder'])
         check_abort = getattr(self.gcode, 'check_abort', None)
         start = eventtime = self.reactor.monotonic()
         want = heater.get_temp(eventtime)[1]
@@ -883,43 +1128,31 @@ class M1Machine:
         raise gcmd.error("Shutdown while waiting for %s" % (name,))
 
     def _plate_back(self, gcmd, name, heater, want, rehome):
-        # The plate came off during a REHOME= heat wait: wait for it (and the
-        # column and bed power it needs) to be back and settled, heat again,
-        # home Z again.
-        gcmd.respond_info("Build plate removed: fit it again and the print"
-                          " start carries on (Z is homed again first)")
-        self._run_led('LED_WARNING')
-        check_abort = getattr(self.gcode, 'check_abort', None)
-        start = eventtime = self.reactor.monotonic()
-        met_since = None
-        shown = None
-        while True:
-            if self.printer.is_shutdown():
-                raise gcmd.error("Shutdown while waiting for the plate")
-            if check_abort is not None:
-                check_abort()
-            c = self.conditions(eventtime)
-            miss = [m for m in missing('resume', c)
-                    if m.startswith(PLATE_BACK_ITEMS)]
-            if miss != shown and miss:
-                gcmd.respond_info("Waiting for: %s"
-                                  % ("; ".join(checklist_lines(miss)),))
-            shown = miss
-            if miss:
-                met_since = None
-            elif met_since is None:
-                met_since = eventtime
-            elif eventtime - met_since >= self.settle_time:
-                break
-            if self.gate_timeout and eventtime - start >= self.gate_timeout:
-                raise gcmd.error(
-                    "The build plate was not refitted within %s"
-                    % (_duration(self.gate_timeout),))
-            eventtime = self.reactor.pause(eventtime + self.poll_time)
+        # The plate came off during a REHOME= heat wait: the start gate's wait
+        # again, with its question, then heat again and home Z again. A
+        # toolhead that comes off here ends the start: what was measured with
+        # it is gone.
+        hotend = self._heater(self.hotend_name)
+        want_hotend = self._target(self.hotend_name)
+        gcmd.respond_info("Build plate removed: fit it again. The printer"
+                          " asks before the print start goes on (Z is homed"
+                          " again first)")
+        self._wait_for_yes(gcmd, 'print', self.gate_timeout, self.settle_time,
+                           ask=True, stops=('toolhead_disconnected',))
         if self.heaters is not None:
             self.heaters.set_temperature(heater, want)
+            if want_hotend > 0.:
+                self.heaters.set_temperature(hotend, want_hotend)
         gcmd.respond_info("Plate back: %s to %.0f C again, homing Z again"
                           % (name, want))
+        if want_hotend > 0.:
+            # Z was measured with the hot end this warm, and is again
+            self._heat_wait(gcmd, self.hotend_name, hotend,
+                            want_hotend - HOTEND_BACK_BAND, self.heat_timeout)
+            if (self.conditions(self.reactor.monotonic()).get('plate')
+                    in ('absent', 'unknown')):
+                # Off again meanwhile: the bed wait sees it and asks again
+                return
         self.gcode.run_script_from_command(rehome)
         if not self._z_known(self.reactor.monotonic()):
             # Homing again did not give a height: do not wait (and home)
@@ -1004,6 +1237,9 @@ class M1Machine:
             'job_targets': dict(self.job_targets),
             'saved_fan': self.saved_fan,
             'gate': self._gate_status(eventtime),
+            'holding_still': self.holding_still,
+            # A start that had to wait for a person asks before it goes on
+            'asks_before_start': True,
         }
 
     def _gate_status(self, eventtime):
@@ -1016,7 +1252,11 @@ class M1Machine:
         # this read), which needs no clock of its own.
         deadline = g['deadline']
         return {'action': g['action'],
+                'state': g['state'],
                 'missing': list(g['missing']),
+                'file': g['file'],
+                'confirm_id': g['confirm_id'],
+                'message': self._gate_message(),
                 'since': g['since'],
                 'timeout': g['timeout'],
                 'deadline': deadline,

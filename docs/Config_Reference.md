@@ -5065,16 +5065,31 @@ the missing items are reason codes), `faults`, `pause_reason`,
 `job_targets` (the last non-zero bed and hot-end targets
 the print set), `saved_fan`, `cooling` (the pause cool-down is running),
 `toolhead_hotplug` (the last toolhead connect was a toolhead plugged in,
-not a Klipper start) and `gate`. With this section
+not a Klipper start), `asks_before_start` (always true), `holding_still`
+(a print start waited for a person and nobody said yes; true until the next
+file, and PAUSE, PRINT_END and the stow after an error move nothing) and
+`gate`. With this section
 loaded, `[filament_switch_sensor]` treats only a running, unpaused print
 file as printing, not toolhead motion.
+
+`gate` is null unless a print start waits (see
+[MACHINE_WAIT_READY](G-Codes.md#machine_wait_ready)). Then it holds `action`,
+`state` (`waiting` for what is in `missing`, or `confirm`: everything is in
+place and the start waits for a yes, with `missing` just
+`start_unconfirmed`), `file`, `confirm_id` (names the question, null while
+`waiting`), `message` (the wait in plain words, also the display message),
+`since`, `timeout`, `deadline` and `remaining`. While it is not null, G-Code
+from the API server other than heaters off, lights, status and messages is
+refused instead of queued.
 
 ```
 [m1_machine]
 #settle_time: 3
-#   Seconds every condition must hold before MACHINE_WAIT_READY continues.
+#   Seconds every condition must hold before MACHINE_WAIT_READY continues,
+#   or asks.
 #gate_timeout: 1800
-#   Seconds MACHINE_WAIT_READY waits before it fails (0 waits for ever).
+#   Seconds MACHINE_WAIT_READY waits, for the parts and the answer together,
+#   before it fails (0 waits for ever).
 #pause_bed_off_time: 1800
 #   Seconds into a pause after which the bed is turned off. RESUME reheats
 #   it to the print's target. 0 keeps it on.

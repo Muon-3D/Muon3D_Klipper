@@ -91,9 +91,13 @@ class FakeMacro:
 
 class FakeM1:
     printing = False
+    waiting = False
 
     def file_printing(self, eventtime):
         return self.printing
+
+    def start_waiting(self):
+        return self.waiting
 
 
 class FakePrinter:
@@ -217,6 +221,29 @@ class TestReconnect(unittest.TestCase):
         s.pin(1)
         self.assertTrue(s.detected())
         self.assertEqual(len(s.scripts()), 1)
+
+
+class TestWhilePrintStartWaits(unittest.TestCase):
+    # KAN-13018: filament that goes in or out while a print start waits for
+    # a person is the start gate's to see. The insert flow heats, and a runout
+    # paused the print later, once it ran.
+    def test_neither_insert_nor_runout(self):
+        s = Sensor()
+        m1 = s.printer.objects['m1_machine']
+        m1.printing = m1.waiting = True
+        s.pin(1)
+        self.assertTrue(s.detected())
+        s.reactor.run_until(s.reactor.now + 5.)
+        s.pin(0)
+        self.assertFalse(s.detected())
+        self.assertEqual(s.scripts(), [])
+        # once the print runs, a runout is one again
+        m1.waiting = False
+        s.pin(1)
+        s.reactor.run_until(s.reactor.now + 5.)
+        s.pin(0)
+        self.assertEqual(len(s.scripts()), 1)
+        self.assertIn('RUNOUT', s.scripts()[0])
 
 
 class TestRestartWithFilamentLoaded(unittest.TestCase):
