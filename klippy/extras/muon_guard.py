@@ -72,19 +72,38 @@ HOME_PAUSED = ("Home waits while a print is paused. Resume or cancel the "
 
 
 def _homes_xy_only(callback):
-    # The CONTINUE button of an X/Y home in a pause: a G28 callback that
-    # names X or Y and never Z. Anything else (a bare G28, G28 O, a Z or a
-    # callback that is not G28) homes Z or cannot be told apart, so it waits.
+    # The CONTINUE button of an X/Y home in a pause: a G28 callback that the
+    # G28 macro (core/M1/macros/homing.cfg) reads as X and/or Y only. The
+    # axes are read exactly as that macro reads them: a word without "="
+    # made only of X, Y and Z names each of them, and an axis letter with a
+    # number names that axis. No axes means all three, and O may home Z, so
+    # both wait, as does anything that names Z or gives an axis a value.
     words = str(callback or '').replace('"', ' ').replace("'", ' ')
     words = words.upper().split()
     if not words or words[0] != 'G28':
         return False
     axes = set()
     for word in words[1:]:
-        key = word.split('=', 1)[0] if '=' in word else word[:1]
-        if key in ('X', 'Y', 'Z', 'O') or '=' not in word:
-            axes.add(key[:1])
+        if '=' in word:
+            # The macro skips X=0 and the like; refusing them errs safe.
+            if word.split('=', 1)[0] in ('X', 'Y', 'Z'):
+                return False
+            continue
+        if word == 'O':
+            return False
+        if not word.replace('X', '').replace('Y', '').replace('Z', ''):
+            axes.update(word)
+        elif word[0] in 'XYZ' and _is_number(word[1:]):
+            axes.add(word[0])
     return bool(axes) and axes <= set('XY')
+
+
+def _is_number(text):
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
 
 NAME_RE = re.compile(r'^[A-Z0-9_.]+$')
 KEY_RE = re.compile(r'^[A-Z0-9_]+$')

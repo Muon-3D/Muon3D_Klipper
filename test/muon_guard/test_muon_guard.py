@@ -1632,10 +1632,19 @@ def test_home_button_in_a_pause_never_homes_z():
              "HOMING_GATE Z=0 CALLBACK='G28 O'",
              "HOMING_GATE Z=0 CALLBACK='G28 Z'",
              "HOMING_GATE Z=0 CALLBACK='G28 X Z=1'",
-             "HOMING_GATE Z=0 CALLBACK='G28 PARK=0'")
+             "HOMING_GATE Z=0 CALLBACK='G28 PARK=0'",
+             "HOMING_GATE Z=0 CALLBACK='G28 X=0'",
+             "HOMING_GATE Z=0 CALLBACK='G28 XZ'",
+             "HOMING_GATE Z=0 CALLBACK='G28 YZ'",
+             "HOMING_GATE Z=0 CALLBACK='G28 ZY'",
+             "HOMING_GATE Z=0 CALLBACK='G28 X Z0'",
+             "HOMING_GATE Z=0 CALLBACK='G28 X O'")
     runs = ("HOMING_GATE Z=0 CALLBACK='G28 X Y'",
             "HOMING_GATE Z=0 CALLBACK='G28 X'",
-            "HOMING_GATE Z=0 CALLBACK='g28 y STOW=0'")
+            "HOMING_GATE Z=0 CALLBACK='g28 y STOW=0'",
+            "HOMING_GATE Z=0 CALLBACK='G28 XY'",
+            "HOMING_GATE Z=0 CALLBACK='G28 X0 Y0'",
+            "HOMING_GATE Z=0 CALLBACK='G28 X Y PARK=0 X_OFFSET=-5'")
     for values in ({}, {'enforce_allowlist': False}):
         for line in waits:
             rig = Rig(values=values)
