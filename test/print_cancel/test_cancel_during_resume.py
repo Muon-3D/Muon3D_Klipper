@@ -128,15 +128,23 @@ class ResumeHarness(Harness):
         p.objects['heaters'] = ph
         p.objects['heater_bed'] = self.bed
         p.objects['extruder'] = self.hotend
-        p.objects['m1_machine'] = Status(
-            job_targets={'bed': BED_TARGET}, saved_fan=0.)
         p.objects['gcode_macro PAUSE'] = Status(
             saved_hotend_target=HOTEND_TARGET, extrude=1.)
-        # Only what MACHINE_HEAT_WAIT reads
+        # The real class, with only what MACHINE_HEAT_WAIT and the paused
+        # bed's time limit read
         m1 = object.__new__(m1_machine.M1Machine)
         m1.printer, m1.gcode, m1.reactor = p, g, self.reactor
         m1.heaters, m1.batch, m1.heat_timeout = ph, False, 900.
         m1.conditions = lambda eventtime: dict(self.conditions)
+        m1.job_targets, m1.saved_fan = {'bed': BED_TARGET}, 0.
+        m1.pause_reason, m1.paused_at, m1.bed_off_done = None, None, False
+        m1.pause_bed_off_time, m1.cooling = 1800., None
+        m1.get_status = lambda eventtime: {
+            'job_targets': m1.job_targets, 'saved_fan': m1.saved_fan}
+        p.objects['m1_machine'] = m1
+        # How long the print has been paused when RESUME is sent
+        self.paused_for = 0.
+        p.objects['toolhead'].register_lookahead_callback = lambda cb: cb(0.)
         g.register_command('MACHINE_HEAT_WAIT', m1.cmd_MACHINE_HEAT_WAIT)
         self.m1 = m1
         g.register_command('TURN_OFF_HEATERS', ph.cmd_TURN_OFF_HEATERS)
@@ -149,10 +157,14 @@ class ResumeHarness(Harness):
             ph.heaters[gcmd.get('HEATER')].set_temp(
                 gcmd.get_float('TARGET', 0.)))
         g.register_command('G1', None)
+        for name in ('LED_INFO', 'LED_WARNING'):
+            p.objects['gcode_macro ' + name] = Status()
+            self._stub(name)
         for name in ('G1', 'G90', 'G91', 'M106', 'M107', 'MACHINE_REQUIRE',
-                     'MACHINE_RESUMED', '_HOTEND_FAN_GUARD', 'LED_PRINTING',
+                     '_HOTEND_FAN_GUARD', 'LED_PRINTING',
                      'RESPOND', 'RESTORE_GCODE_STATE', 'SAVE_GCODE_STATE'):
             self._stub(name)
+        self._stub('MACHINE_RESUMED', lambda gcmd: m1._clear_pause())
 
     def _cmd_STEP(self, gcmd):
         Harness._cmd_STEP(self, gcmd)
@@ -162,6 +174,10 @@ class ResumeHarness(Harness):
         # The real one turns the heaters off
         Harness._cmd_PRINT_END(self, gcmd)
         self.gcode.run_script_from_command('TURN_OFF_HEATERS')
+
+    def time_limit_passes(self):
+        # The paused bed's time limit, as m1_machine's timer runs it
+        self.m1._paused_tick(self.reactor.monotonic() + 1800.)
 
     # The ways a request arrives
     def cancel(self):
@@ -272,8 +288,10 @@ class ResumeHarness(Harness):
                 self.gcode.run_script('SDCARD_PRINT_FILE FILENAME=t.gcode')
                 wait_for(lambda: self.pause_resume.is_paused
                          and self.vsd.work_timer is None, 'the pause')
-                del self.sent[:]
                 start = self.reactor.monotonic()
+                self.m1.paused_at = start - self.paused_for
+                self.m1._paused_tick(start)
+                del self.sent[:]
                 self.reactor.register_callback(send_resume)
                 heaters_arrive(start + heat_after)
                 for req in requests:
@@ -320,10 +338,10 @@ class ResumeCase(unittest.TestCase):
         self.assertEqual(h.print_stats.state, 'cancelled')
         self.assertEqual(h.log.count('PRINT_END'), 1)
 
-    def assert_left_paused(self, h, targets=(0., 0.)):
+    def assert_left_paused(self, h):
         self.assert_gave_way(h)
         self.assertNotIn('G1 E1.0 F2100', h.sent)
-        self.assertEqual((h.bed.target, h.hotend.target), targets)
+        self.assertEqual((h.bed.target, h.hotend.target), (0., 0.))
         self.assertTrue(h.pause_resume.is_paused)
         self.assertEqual(h.print_stats.state, 'paused')
 
@@ -370,8 +388,10 @@ class CancelDuringResume(ResumeCase):
         h = ResumeHarness()
         h.bed.temp = h.bed.target = BED_TARGET
         h.run_resume(h.cancel)
-        self.assertNotIn('M140 S60.0', h.sent)
-        self.assertIn('M104 S210.0', h.sent)
+        # No bed reheat: the first M140 is the stopped resume putting the
+        # hot bed back, after the hot end was switched on
+        self.assertLess(h.sent.index('M104 S210.0'),
+                        h.sent.index('M140 S60.0'))
         self.assert_cancelled(h)
 
     def test_heaters_off_ends_the_heat_wait(self):
@@ -398,7 +418,7 @@ class EveryRoute(ResumeCase):
             h = ResumeHarness()
             h.run_resume(h.script(line))
             self.assertNotIn('M104 S210.0', h.sent, line)
-            self.assert_left_paused(h, targets=(BED_TARGET, 0.))
+            self.assert_left_paused(h)
 
     def test_bed_off_stops_the_resume(self):
         h = ResumeHarness()
@@ -438,6 +458,74 @@ class EveryRoute(ResumeCase):
         self.assertEqual(h.print_stats.state, 'cancelled')
 
 
+class BedAfterAStoppedResume(ResumeCase):
+    def stopped_in_the_hot_end_wait(self, request, paused_for, bed_on,
+                                    again=False, meanwhile=None):
+        h = ResumeHarness()
+        h.paused_for = paused_for
+        if bed_on:
+            h.bed.temp = h.bed.target = BED_TARGET
+
+        def during_the_hot_end_wait():
+            h.hotend.arrives_at = None
+            if meanwhile is not None:
+                meanwhile(h)
+            h.reactor.register_callback(lambda e: h.script(request)())
+            h.reactor.pause(h.reactor.monotonic() + 0.1)
+        h.during['M104'] = during_the_hot_end_wait
+        h.run_resume(heat_after=0.5, again=again)
+        return h
+
+    def test_short_pause_keeps_the_bed_until_the_time_limit(self):
+        for line in ('M104 S0', 'M109 S0',
+                     'SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0'):
+            h = self.stopped_in_the_hot_end_wait(line, 60., bed_on=True)
+            self.assertIn('Resume stopped', h.resume_error, line)
+            self.assertEqual((h.bed.target, h.hotend.target),
+                             (BED_TARGET, 0.), line)
+            self.assertFalse(h.m1.bed_off_done)
+            # Not before its time, then off
+            h.m1._paused_tick(h.m1.paused_at + 1799.)
+            self.assertEqual(h.bed.target, BED_TARGET)
+            h.m1._paused_tick(h.m1.paused_at + 1800.)
+            self.assertEqual(h.bed.target, 0.)
+
+    def test_long_pause_leaves_the_bed_off(self):
+        # The time limit turned it off; this resume turned it on again
+        h = self.stopped_in_the_hot_end_wait('M104 S0', 2000., bed_on=True)
+        self.assertIn('M140 S60.0', h.sent)
+        self.assert_left_paused(h)
+
+    def test_time_limit_passing_during_the_resume_leaves_the_bed_off(self):
+        h = self.stopped_in_the_hot_end_wait(
+            'M104 S0', 60., bed_on=True,
+            meanwhile=lambda h: h.time_limit_passes())
+        self.assert_left_paused(h)
+
+    def test_a_bed_that_was_off_stays_off(self):
+        h = self.stopped_in_the_hot_end_wait('M104 S0', 60., bed_on=False)
+        self.assert_left_paused(h)
+
+    def test_heaters_off_leaves_everything_off(self):
+        for line in ('TURN_OFF_HEATERS', 'M140 S0'):
+            h = self.stopped_in_the_hot_end_wait(line, 60., bed_on=True)
+            self.assert_left_paused(h)
+            h.time_limit_passes()
+            self.assertEqual((h.bed.target, h.hotend.target), (0., 0.))
+
+    def test_a_later_resume_reheats_and_prints(self):
+        for paused_for, bed_on in ((60., True), (2000., False)):
+            h = self.stopped_in_the_hot_end_wait(
+                'M104 S0', paused_for, bed_on, again=True)
+            self.assertIn('Resume stopped', h.first_error)
+            self.assertIsNone(h.resume_error)
+            self.assertIn('M104 S210.0', h.sent)
+            self.assertIn(MOVE_BACK, h.sent)
+            self.assertEqual((h.bed.target, h.hotend.target),
+                             (BED_TARGET, HOTEND_TARGET))
+            self.assertEqual(h.print_stats.state, 'complete')
+
+
 class AfterTheWaits(ResumeCase):
     def _stop_while(self, command):
         h = ResumeHarness()
@@ -468,6 +556,34 @@ class AfterTheWaits(ResumeCase):
         self.assertNotIn(MOVE_BACK, h.sent)
         self.assertNotIn('STEP NAME=after_resume', h.sent)
         self.assertTrue(h.pause_resume.is_paused)
+
+
+class PutRight(ResumeCase):
+    def test_part_fan_goes_off_again_once_it_was_restored(self):
+        for command in ('M106', 'MACHINE_RESUMED'):
+            h = ResumeHarness()
+            h.m1.saved_fan = 0.8
+            h.during[command] = lambda h=h: (h.reactor.register_callback(
+                lambda e: h.script('TURN_OFF_HEATERS')()),
+                h.reactor.pause(h.reactor.monotonic() + 0.1))
+            h.run_resume(heat_after=0.5)
+            self.assertIn('Resume stopped', h.resume_error)
+            self.assertNotIn(MOVE_BACK, h.sent)
+            self.assertLess(h.sent.index('M106 S204'), h.sent.index('M107'))
+
+    def test_part_fan_is_left_alone_before_it_is_restored(self):
+        h = ResumeHarness()
+        h.run_resume(h.script('TURN_OFF_HEATERS'))
+        self.assertNotIn('M107', h.sent)
+
+    def test_leds_go_back_to_the_paused_state(self):
+        for reason, led in ((None, 'LED_INFO'), ('user', 'LED_INFO'),
+                            ('fan_fault', 'LED_WARNING')):
+            h = ResumeHarness()
+            h.m1.pause_reason = reason
+            h.run_resume(h.script('TURN_OFF_HEATERS'))
+            self.assertEqual(h.sent[-1], led, reason)
+            self.assertIn('LED_PRINTING', h.sent)
 
 
 class Unchanged(ResumeCase):
@@ -549,6 +665,18 @@ class HeatersOffDuringPrintStart(unittest.TestCase):
         self.assertEqual(h.print_stats.state, 'cancelled')
         self.assertNotIn('!! ' + pause_resume.START_STOPPED_MSG, h.output)
         self.assertNotIn('STEP NAME=started', h.sent)
+
+    def test_a_cancel_wins_over_heaters_off(self):
+        h = ResumeHarness()
+
+        def both():
+            h.reactor.register_callback(
+                lambda e: h.script('TURN_OFF_HEATERS')())
+            h.cancel()
+        h.run_print_start(both)
+        self.assertEqual(h.print_stats.state, 'cancelled')
+        self.assertNotIn('!! ' + pause_resume.START_STOPPED_MSG, h.output)
+        self.assertEqual((h.bed.target, h.hotend.target), (0., 0.))
 
     def test_a_script_that_heats_leaves_the_print_start_running(self):
         h = ResumeHarness()

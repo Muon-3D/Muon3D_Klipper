@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
-import contextlib
+import contextlib, logging
 import greenlet
 
 # A client script holding one of these asks for the print to be cancelled
@@ -48,6 +48,8 @@ class PauseResume:
         # The stop requests that have arrived and not yet run, each as
         # (greenlet, 'cancel' or 'off'), see stop_wanted()
         self.stop_requests = []
+        # The bed target when the resume in hand began
+        self.bed_before = 0.
         self.gcode.register_client_script_watch(self._watch_client_script)
         self.gcode.register_command("_RESUME_STOP_CHECK",
                                     self.cmd_RESUME_STOP_CHECK)
@@ -116,17 +118,58 @@ class PauseResume:
         if self.is_paused:
             self.check_resume_stop()
         elif 'off' in self._waiting_stops():
+            # A cancel that is stopping this print start wins
+            self.gcode.check_abort()
             self.gcode.run_script_from_command("TURN_OFF_HEATERS")
             raise self.gcode.error(START_STOPPED_MSG)
-    def check_resume_stop(self, absolute=False):
+    def check_resume_stop(self, absolute=False, fan=False):
         if not self.is_paused or not self._waiting_stops():
             return
-        # Off as in any pause.  absolute: the un-retract has left G91 on.
+        # The hot end off, as in any pause, and the bed as it was before this
+        # resume.  A request that turns the bed off runs next and does so.
+        # absolute: the un-retract has left G91 on.  fan: the part fan is
+        # back at the print's speed.
+        off = "M104 S0\nM140 S%.1f" % (self._bed_to_put_back(),)
         self.gcode.run_script_from_command(
-            "G90\nM104 S0" if absolute else "M104 S0")
+            "G90\n" + off if absolute else off)
+        if fan:
+            self.gcode.run_script_from_command("M107")
+        self._show_paused_led()
         raise self.gcode.error(RESUME_STOPPED_MSG)
+    def _bed_target(self):
+        bed = self.printer.lookup_object('heater_bed', None)
+        if bed is None:
+            return 0.
+        reactor = self.printer.get_reactor()
+        return bed.get_status(reactor.monotonic())['target']
+    def _bed_to_put_back(self):
+        # A bed stays on in a pause only while m1_machine's paused-bed time
+        # limit is still to run.  If it has run (before this resume or during
+        # it), or there is none, the bed goes off: nothing would turn off a
+        # bed that was left on.
+        m1 = self.printer.lookup_object('m1_machine', None)
+        if (not getattr(m1, 'pause_bed_off_time', 0.)
+                or getattr(m1, 'paused_at', None) is None
+                or getattr(m1, 'bed_off_done', True)):
+            return 0.
+        # Never more than it has now: something else may have turned it down
+        return min(self.bed_before, self._bed_target())
+    def _show_paused_led(self):
+        # As PAUSE does: info for a person's pause, warning for the machine's
+        m1 = self.printer.lookup_object('m1_machine', None)
+        reason = getattr(m1, 'pause_reason', None)
+        led = 'LED_INFO' if reason in (None, 'user') else 'LED_WARNING'
+        if self.printer.lookup_object('gcode_macro ' + led, None) is None:
+            return
+        try:
+            self.gcode.run_script_from_command(led)
+        except self.gcode.error:
+            logging.exception("pause_resume: %s failed", led)
     def cmd_RESUME_STOP_CHECK(self, gcmd):
-        self.check_resume_stop(gcmd.get_int('ABSOLUTE', 0))
+        if gcmd.get_int('BEGIN', 0):
+            self.bed_before = self._bed_target()
+        self.check_resume_stop(gcmd.get_int('ABSOLUTE', 0),
+                               gcmd.get_int('FAN', 0))
     def get_status(self, eventtime):
         return {
             'is_paused': self.is_paused
@@ -169,7 +212,7 @@ class PauseResume:
             return
         velocity = gcmd.get_float('VELOCITY', self.recover_velocity)
         # The last look before the head moves back to the part
-        self.check_resume_stop(absolute=True)
+        self.check_resume_stop(absolute=True, fan=True)
         self.gcode.run_script_from_command(
             "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=%.4f"
             % (velocity))
