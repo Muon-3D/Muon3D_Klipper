@@ -56,6 +56,16 @@ PRINT_STARTS = ('PRINT_START', 'SDCARD_PRINT_FILE', 'M24')
 # 'paused').
 IDLE_ONLY = ('LOAD_CELL_READ', 'LOAD_CELL_DIAGNOSTIC')
 
+# A client's Home waits while a print is paused (KAN-13140): Z homes by
+# tapping the plate, and the part is on it. Not refused while "printing": a
+# printed file's lines are a client's too, and a start G-code may home. What
+# a macro homes inside a pause (the filament macros home X and Y) is not a
+# client's command, so it is not checked, and the CONTINUE button of such an
+# X/Y home (HOMING_GATE Z=0) still works.
+HOMES = ('G28', 'CHOME', 'HOMING_GATE')
+HOME_PAUSED = ("Home waits while a print is paused. Resume or cancel the "
+               "print first.")
+
 NAME_RE = re.compile(r'^[A-Z0-9_.]+$')
 KEY_RE = re.compile(r'^[A-Z0-9_]+$')
 
@@ -210,7 +220,8 @@ class MuonGuard:
                                                   above=0.)
         # False switches the client allowlist off: every command a client
         # sends runs, and only the state limits in _check_state still hold
-        # (offsets, a bad saved Z offset, the idle-only reads). The rules
+        # (offsets, a bad saved Z offset, the idle-only reads, no Home while
+        # a print is paused). The rules
         # are still parsed, so a bad entry is still a config error. Off is
         # for development only: it must be True before production.
         self.enforce_allowlist = config.getboolean('enforce_allowlist', True)
@@ -255,7 +266,7 @@ class MuonGuard:
         rules = self.rules.get(name)
         if not self.enforce_allowlist:
             params = {}
-            if name == 'SET_GCODE_OFFSET':
+            if name in ('SET_GCODE_OFFSET', 'HOMING_GATE'):
                 params = self._params(name, gcmd)
             return self._check_state(name, params)
         if rules is None:
@@ -332,6 +343,13 @@ class MuonGuard:
             if state in ('printing', 'paused'):
                 return False, ("'%s' is refused while a print is running: "
                                "it pauses the command queue" % (name,))
+        elif name in HOMES:
+            stats = self.printer.lookup_object('print_stats', None)
+            if (stats is not None
+                    and stats.get_status(0.).get('state') == 'paused'
+                    and not (name == 'HOMING_GATE'
+                             and str(params.get('Z', '1')).strip() == '0')):
+                return False, HOME_PAUSED
         elif name == 'Z_OFFSET_APPLY_PROBE':
             home = self.printer.lookup_object('gcode_move').homing_position
             probe = (self.printer.lookup_object('probe', None)
@@ -360,7 +378,7 @@ class MuonGuard:
         self.last_refusal = why
         logging.warning("muon_guard: refused %s command: %s (%s)", origin,
                         gcmd.get_commandline(), why)
-        if why.startswith('Saved Z offset'):
+        if why == HOME_PAUSED or why.startswith('Saved Z offset'):
             raise gcmd.error(why)
         if not self.enforce_allowlist:
             raise gcmd.error("Refused: %s. Turn on dev mode at the printer "

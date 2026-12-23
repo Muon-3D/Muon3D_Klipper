@@ -1583,6 +1583,47 @@ def test_load_cell_readouts_are_idle_only():
               "%s is refused: %r" % (cmd, err))
 
 
+def test_home_waits_while_a_print_is_paused():
+    # KAN-13140: with the allowlist enforced and switched off alike.
+    homes = ('G28', 'g28', 'G28 Z', 'G28 X Y', 'G28 O STOW=0', 'CHOME',
+             'HOMING_GATE CALLBACK=G28',
+             "HOMING_GATE Z=1 CALLBACK='G28 X Y Z'")
+    xy_button = "HOMING_GATE Z=0 CALLBACK='G28 X Y'"
+    for values in ({}, {'enforce_allowlist': False}):
+        for line in homes:
+            rig = Rig(values=values)
+            rig.print_stats.state = 'paused'
+            err = rig.client(line)
+            check(err == muon_guard.HOME_PAUSED,
+                  "%s while paused is answered in plain words: %r"
+                  % (line, err))
+            check(rig.calls == [], "%s: nothing ran: %r" % (line, rig.calls))
+        for state in ('standby', 'printing', 'complete', 'cancelled',
+                      'error'):
+            for line in homes:
+                rig = Rig(values=values)
+                rig.print_stats.state = state
+                err = rig.client(line)
+                check(err is None and rig.calls,
+                      "%s runs while %s: %r" % (line, state, err))
+        # a start G-code's own G28 is a line of the file
+        rig = Rig(values=values)
+        rig.print_stats.state = 'printing'
+        check(rig.client('G28', 'file') is None, "a file's own G28 runs")
+        # a macro that homes X and Y inside the pause, and its button
+        rig = Rig(values=values)
+        rig.print_stats.state = 'paused'
+        rig.from_macro('G28 X Y STOW=0')
+        check(rig.calls[:1] == ['G28 X Y STOW=0'],
+              "a macro's own home runs while paused: %r" % (rig.calls,))
+        err = rig.client(xy_button)
+        check(err is None and rig.calls == [xy_button],
+              "the X/Y CONTINUE button works while paused: %r" % (err,))
+    rig = Rig(dev=True)
+    rig.print_stats.state = 'paused'
+    check(rig.client('G28') is None, "dev mode allows it")
+
+
 def test_babystep_toward_zero_is_always_allowed():
     rig = Rig()
     rig.gm.homing_position[2] = 1.5
