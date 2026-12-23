@@ -37,15 +37,30 @@
 # Every attempt is logged under log_dir: one JSON line in index.jsonl and a
 # gzipped JSON file with the raw samples and the commanded moves, so the
 # data can be studied later (and collected by the fleet).
+#
+# The analysis and the log write take about a second of pure Python, so they
+# run in a short-lived child process (this file, run as a script).  Klipper
+# never blocks on it: PA_TEST_END polls it with reactor.pause() when the
+# measurement will be applied, and does not wait at all otherwise.
 import cmath
 import gzip
 import json
 import logging
+import marshal
 import math
 import os
+import subprocess
+import sys
+import tempfile
 import time
 
 SKIP_DEFAULT = 'TPU,TPU-90A,TPU-95A,TPE,FLEX'
+# Longest PA_TEST_END waits for the child, and longest a child that nobody
+# waits for (it shares the CPU with a running print) may live.
+WAIT_LIMIT = 5.
+BACKGROUND_LIMIT = 30.
+CHILD_BOOT = ('import runpy, sys; '
+              'runpy.run_path(sys.argv[1], run_name="__main__")')
 
 
 class PATestError(Exception):
@@ -299,6 +314,164 @@ DEFAULT_CFG = {
 
 
 # ---------------------------------------------------------------------------
+# The decision and the log: plain data, used by both processes
+# ---------------------------------------------------------------------------
+def choose_pa(job, measured):
+    """(PA to set or None, why).  job: apply, no_apply, default_pa,
+    pa_before."""
+    if measured is not None and job['apply']:
+        return measured, 'measured'
+    if job['no_apply']:
+        return job['pa_before'], 'restored'
+    if job['default_pa'] is not None:
+        return job['default_pa'], 'default'
+    return job['pa_before'], 'unchanged'
+
+
+def log_name(record):
+    stamp = time.strftime('%Y%m%d-%H%M%S', time.localtime(record['time']))
+    return '%s_%s_%s.json.gz' % (stamp, record['material'], record['kind'])
+
+
+def write_data(log_dir, log_keep, record, samples, moves):
+    """The raw samples and moves of one attempt; returns the file's name."""
+    os.makedirs(log_dir, exist_ok=True)
+    name = log_name(record)
+    body = dict(record)
+    t0 = record.get('t0') or 0.
+    body['samples'] = [[round(t - t0, 5), c] for t, c in samples]
+    body['moves'] = [[round(m[0] - t0, 5), round(m[1], 5),
+                      round(m[2], 5), round(m[3], 3)] for m in moves]
+    path = os.path.join(log_dir, name)
+    with gzip.open(path + '.tmp', 'wt') as f:
+        json.dump(body, f)
+    os.replace(path + '.tmp', path)
+    files = sorted(x for x in os.listdir(log_dir) if x.endswith('.json.gz'))
+    for old in files[:-log_keep]:
+        try:
+            os.remove(os.path.join(log_dir, old))
+        except OSError:
+            pass
+    return name
+
+
+def write_index(log_dir, record):
+    """One line per attempt.  Only Klipper's process writes it, after the PA
+    is decided, so it says what was used."""
+    os.makedirs(log_dir, exist_ok=True)
+    with open(os.path.join(log_dir, 'index.jsonl'), 'a') as f:
+        f.write(json.dumps(record) + '\n')
+
+
+def run_job(job):
+    """The child's work: analyse, decide, write the data file; returns the
+    record.  A record that already has a result is not analysed."""
+    record, samples, moves = job['record'], job['samples'], job['moves']
+    measured = None
+    if 'result' not in record:
+        try:
+            segs, chosen = analyse(samples, moves, job['area'],
+                                   job['press_dir'], job['floor'], job['cfg'])
+        except Exception as e:
+            record.update(result='error', reason='analysis: %s' % (e,))
+        else:
+            record['segments'] = segs
+            if chosen is None:
+                record.update(result='failed', reason='no segment passed'
+                              if segs else 'no square wave found')
+            else:
+                measured = min(max(chosen['lag'] * job['factor'],
+                                   job['pa_min']), job['pa_max'])
+                record.update(result='passed',
+                              measured_pa=round(measured, 4),
+                              factor=job['factor'],
+                              chosen_mean=chosen['mean'])
+    use, why = choose_pa(job, measured)
+    record.update(pa_used=use, pa_source=why)
+    record['file'] = None
+    try:
+        if samples is not None:
+            record['file'] = write_data(job['log_dir'], job['log_keep'],
+                                        record, samples, moves)
+    except Exception as e:
+        record.update(file=None, log_error=str(e))
+    return record
+
+
+def child_main():
+    # Give up whatever priority and CPU pinning Klipper was started with.
+    for drop in (
+            lambda: os.sched_setscheduler(0, os.SCHED_OTHER,
+                                          os.sched_param(0)),
+            lambda: os.sched_setaffinity(0, range(os.cpu_count())),
+            lambda: os.setpriority(os.PRIO_PROCESS, 0, 10)):
+        try:
+            drop()
+        except (AttributeError, OSError):
+            pass
+    job = marshal.load(sys.stdin.buffer)
+    sys.stdout.write(json.dumps(run_job(job)))
+
+
+class Child:
+    """One analysis process.  Data goes through unnamed temporary files, so
+    neither side can block on a pipe."""
+    def __init__(self, cmd, job):
+        self.stopped = False
+        self.proc = self.out = self.err = None
+        try:
+            with tempfile.TemporaryFile() as data:
+                marshal.dump(job, data)
+                data.seek(0)
+                self.out = tempfile.TemporaryFile()
+                self.err = tempfile.TemporaryFile()
+                # close_fds: none of Klipper's descriptors (MCU serial
+                # ports, sockets, log) reach the child.
+                self.proc = subprocess.Popen(
+                    cmd, stdin=data, stdout=self.out, stderr=self.err,
+                    close_fds=True)
+        except BaseException:
+            self.close()
+            raise
+
+    def done(self):
+        return self.proc.poll() is not None
+
+    def result(self):
+        """The child's record; raises ValueError if it failed."""
+        if self.proc.returncode:
+            self.err.seek(0)
+            lines = self.err.read()[-2000:].decode('utf-8', 'replace')
+            lines = lines.strip().splitlines()
+            raise ValueError('exit %s %s' % (self.proc.returncode,
+                                             lines[-1] if lines else ''))
+        self.out.seek(0)
+        record = json.loads(self.out.read().decode('utf-8'))
+        if (not isinstance(record, dict)
+                or record.get('result') not in ('passed', 'failed', 'error')):
+            raise ValueError('bad result')
+        if record['result'] == 'passed':
+            pa = record.get('measured_pa')
+            if not isinstance(pa, float) or not 0. <= pa <= 2.:
+                raise ValueError('bad measured_pa')
+        return record
+
+    def kill(self):
+        # Never waits: it runs inside the shutdown handlers.
+        self.stopped = True
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+
+    def close(self):
+        for f in (self.out, self.err):
+            if f is not None:
+                f.close()
+
+
+# ---------------------------------------------------------------------------
 # Klipper side
 # ---------------------------------------------------------------------------
 class PALineTest:
@@ -336,6 +509,16 @@ class PALineTest:
                 self.cfg[k] = config.getfloat(k, self.cfg[k])
         self.session = None
         self.last = {'result': 'none'}
+        self.children = []
+        self.child_cmd = None
+        self.wait_limit = WAIT_LIMIT
+        self.background_limit = BACKGROUND_LIMIT
+        self.stop_requested = False
+        self.seq = 0
+        for event in ('klippy:shutdown', 'klippy:disconnect'):
+            self.printer.register_event_handler(event, self._kill_children)
+        self.printer.register_event_handler('pause_resume:stop_requested',
+                                            self._note_stop_request)
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command('PA_TEST_BEGIN', self.cmd_PA_TEST_BEGIN,
                                desc=self.cmd_PA_TEST_BEGIN_help)
@@ -383,6 +566,29 @@ class PALineTest:
                          if k in st}
         return out
 
+    def _kill_children(self):
+        for child in self.children:
+            child.kill()
+
+    def _note_stop_request(self):
+        self.stop_requested = True
+
+    def _stop_wanted(self):
+        v_sd = self.printer.lookup_object('virtual_sdcard', None)
+        return self.stop_requested or (v_sd is not None
+                                       and v_sd.is_cancel_pending())
+
+    def _drop_partial_logs(self):
+        # A child killed while writing leaves its .tmp file behind.
+        if self.children:
+            return
+        try:
+            for name in os.listdir(self.log_dir):
+                if name.endswith('.json.gz.tmp'):
+                    os.remove(os.path.join(self.log_dir, name))
+        except OSError:
+            pass
+
     def _set_pa(self, gcmd, pa):
         self.printer.lookup_object('gcode').run_script_from_command(
             'SET_PRESSURE_ADVANCE ADVANCE=%.4f' % (pa,))
@@ -418,6 +624,9 @@ class PALineTest:
             gcmd.respond_info("PA test: not measured (%s)" % (e,))
 
     def _begin(self, gcmd):
+        self.stop_requested = False
+        self.seq += 1
+        self._drop_partial_logs()
         material = gcmd.get('MATERIAL', 'UNKNOWN').strip().upper() or 'UNKNOWN'
         default_pa = gcmd.get_float('DEFAULT_PA', None, minval=0.)
         mode = gcmd.get('MODE', self.mode).lower()
@@ -503,7 +712,7 @@ class PALineTest:
                   'pa_before': s['pa_before']}
         if s['skip']:
             record.update(result='skipped', reason=s['skip'])
-            self._finish(gcmd, s, record, None, None, None)
+            self._finish(gcmd, s, record)
             return
         toolhead = self.printer.lookup_object('toolhead')
         end = {}
@@ -517,22 +726,23 @@ class PALineTest:
             s['collector'].stop_collecting()
             record.update(result='error', reason='no test moves between'
                           ' PA_TEST_BEGIN and PA_TEST_END')
-            self._finish(gcmd, s, record, None, None, None)
+            self._finish(gcmd, s, record)
             return
         try:
             samples, errors = s['collector'].collect_until(t1)
         except self.printer.command_error as e:
             record.update(result='error', reason='collector: %s' % (e,))
-            self._finish(gcmd, s, record, None, None, None)
+            self._finish(gcmd, s, record)
             return
-        samples = [(x[0], int(x[2])) for x in samples if t0 <= x[0] <= t1]
+        samples = [(float(x[0]), int(x[2])) for x in samples
+                   if t0 <= x[0] <= t1]
         mr = self.printer.lookup_object('motion_report')
         tqs = getattr(mr, 'dtrapqs', None) or getattr(mr, 'trapqs', None) or {}
         dump = tqs.get('extruder')
         if dump is None:
             record.update(result='error', reason='no extruder trapq in'
                           ' motion_report')
-            self._finish(gcmd, s, record, samples, [], None)
+            self._analyse(gcmd, s, record, samples, [])
             return
         raw_moves, _ = dump.extract_trapq(t0, t1)
         moves = sorted((m.print_time, m.move_t, m.start_v, m.accel)
@@ -547,50 +757,175 @@ class PALineTest:
                       press_dir=press_dir,
                       temps_begin=s.get('temps_begin'),
                       temps_end=self._temps())
-        try:
-            segs, chosen = analyse(samples, moves, area, press_dir, floor,
-                                   self.cfg)
-        except Exception as e:
-            logging.exception("pa_line_test: analysis failed")
-            record.update(result='error', reason='analysis: %s' % (e,))
-            self._finish(gcmd, s, record, samples, moves, None)
-            return
-        record['segments'] = segs
-        factor = self.factors.get(s['material'], 1.0)
-        if chosen is None:
-            record.update(result='failed', reason='no segment passed' if segs
-                          else 'no square wave found')
-            measured = None
-        else:
-            measured = min(max(chosen['lag'] * factor, self.pa_min),
-                           self.pa_max)
-            record.update(result='passed', measured_pa=round(measured, 4),
-                          factor=factor, chosen_mean=chosen['mean'])
-        self._finish(gcmd, s, record, samples, moves, measured)
+        self._analyse(gcmd, s, record, samples, moves, area=area,
+                      press_dir=press_dir, floor=floor)
 
-    def _finish(self, gcmd, s, record, samples, moves, measured):
-        use = None
-        if (measured is not None and s['mode'] == 'apply'
-                and not s['no_apply']
-                and s['material'] in self.apply_materials):
-            use, why = measured, 'measured'
-        elif s['no_apply']:
-            use, why = s['pa_before'], 'restored'
-        elif s['default_pa'] is not None:
-            use, why = s['default_pa'], 'default'
+    def _analyse(self, gcmd, s, record, samples, moves, area=None,
+                 press_dir=None, floor=None):
+        apply = (s['mode'] == 'apply' and not s['no_apply']
+                 and s['material'] in self.apply_materials)
+        job = {'record': record, 'samples': samples, 'moves': moves,
+               'area': area, 'press_dir': press_dir, 'floor': floor,
+               'cfg': self.cfg,
+               'factor': self.factors.get(s['material'], 1.0),
+               'pa_min': self.pa_min, 'pa_max': self.pa_max,
+               'apply': apply, 'no_apply': s['no_apply'],
+               'default_pa': s['default_pa'], 'pa_before': s['pa_before'],
+               'log_dir': self.log_dir, 'log_keep': self.log_keep}
+        cmd = self.child_cmd or [sys.executable, '-I', '-S', '-c', CHILD_BOOT,
+                                 os.path.abspath(__file__)]
+        seq = self.seq
+        fallback, why = choose_pa(job, None)
+        if not apply and fallback is not None:
+            # The measurement is only logged: nothing to wait for.
+            self._set_pa(gcmd, fallback)
+        try:
+            child = Child(cmd, job)
+        except Exception as e:
+            self._give_up(gcmd, job, 'could not start: %s' % (e,), apply)
+            return
+        self.children.append(child)
+        if apply:
+            self._wait(gcmd, job, child)
         else:
-            use, why = s['pa_before'], 'unchanged'
+            self._background(gcmd, job, child, seq)
+
+    def _wait(self, gcmd, job, child):
+        reactor = self.printer.get_reactor()
+        eventtime = reactor.monotonic()
+        deadline = eventtime + self.wait_limit
+        problem = None
+        try:
+            while not child.done() and not self.printer.is_shutdown():
+                if self._stop_wanted():
+                    problem = 'cancel or pause requested'
+                elif eventtime >= deadline:
+                    problem = 'took longer than %g s' % (self.wait_limit,)
+                if problem is not None:
+                    child.kill()
+                    break
+                eventtime = reactor.pause(eventtime + .05)
+            if self.printer.is_shutdown() or (child.stopped
+                                              and problem is None):
+                # Shutting down: set nothing, log nothing.
+                return
+            record = None
+            if problem is None:
+                try:
+                    record = child.result()
+                except Exception as e:
+                    problem = str(e)
+            if problem is not None:
+                self._give_up(gcmd, job, problem, True)
+                return
+        finally:
+            child.kill()
+            child.close()
+            self.children.remove(child)
+            self._reap(child)
+        measured = record.get('measured_pa')
+        use, why = choose_pa(job, measured)
         if use is not None:
             self._set_pa(gcmd, use)
         record.update(pa_used=use, pa_source=why)
+        self._log_line(record)
+        self._report(gcmd, record)
+
+    def _background(self, gcmd, job, child, seq):
+        reactor = self.printer.get_reactor()
+        deadline = reactor.monotonic() + self.background_limit
+        use, why = choose_pa(job, None)
+        self.last = {'result': 'pending', 'pa_used': use, 'pa_source': why,
+                     'material': job['record']['material'],
+                     'kind': job['record']['kind']}
+
+        def poll(eventtime):
+            if not child.stopped and not child.done() and eventtime < deadline:
+                return eventtime + .1
+            try:
+                if child.stopped or self.printer.is_shutdown():
+                    return reactor.NEVER
+                if not child.done():
+                    child.kill()
+                    self._give_up(gcmd, job, 'took longer than %g s'
+                                  % (self.background_limit,), False, seq)
+                    return reactor.NEVER
+                try:
+                    record = child.result()
+                    self._log_line(record)
+                    self._report(gcmd, record, seq)
+                except Exception as e:
+                    self._give_up(gcmd, job, str(e), False, seq)
+            except Exception:
+                # A reactor timer must not raise: that stops Klipper.
+                logging.exception("pa_line_test: background result")
+            finally:
+                if child.stopped or child.done() or eventtime >= deadline:
+                    child.close()
+                    if child in self.children:
+                        self.children.remove(child)
+                    self._reap(child)
+                    reactor.unregister_timer(timer)
+            return reactor.NEVER
+
+        timer = reactor.register_timer(poll, reactor.monotonic() + .05)
+
+    def _reap(self, child):
+        # A killed child takes a moment to exit.  poll() collects it without
+        # ever blocking; until it has, ask again from a timer.
+        if child.proc.poll() is not None:
+            return
+        reactor = self.printer.get_reactor()
+
+        def poll(eventtime):
+            if child.proc.poll() is None:
+                return eventtime + .1
+            reactor.unregister_timer(timer)
+            return reactor.NEVER
+
+        timer = reactor.register_timer(poll, reactor.monotonic() + .01)
+
+    def _give_up(self, gcmd, job, problem, set_pa, seq=None):
+        """The child gave no result: the default PA, one log line."""
+        logging.warning("pa_line_test: analysis not done (%s)", problem)
+        record = job['record']
+        if 'result' not in record:
+            record.update(result='error', reason='analysis: %s' % (problem,))
+        use, why = choose_pa(job, None)
+        if set_pa and use is not None:
+            self._set_pa(gcmd, use)
+        record.update(pa_used=use, pa_source=why)
+        # The child may have written the data file before it was stopped.
+        name = log_name(record)
+        have = os.path.exists(os.path.join(job['log_dir'], name))
+        record['file'] = name if have else None
+        self._log_line(record)
+        self._report(gcmd, record, seq)
+
+    def _log_line(self, record):
+        record.setdefault('file', None)
         try:
-            record['file'] = self._write_log(record, samples, moves)
+            write_index(self.log_dir, record)
         except Exception:
             logging.exception("pa_line_test: could not write the log")
-        self.last = {k: record.get(k) for k in (
-            'result', 'reason', 'material', 'kind', 'measured_pa', 'pa_used',
-            'pa_source', 'chosen_mean', 'file')}
-        msg = "PA test %s: %s" % (s['material'], record['result'])
+
+    def _finish(self, gcmd, s, record):
+        # An attempt with nothing to analyse.
+        job = {'apply': False, 'no_apply': s['no_apply'],
+               'default_pa': s['default_pa'], 'pa_before': s['pa_before']}
+        use, why = choose_pa(job, None)
+        if use is not None:
+            self._set_pa(gcmd, use)
+        record.update(pa_used=use, pa_source=why)
+        self._log_line(record)
+        self._report(gcmd, record)
+
+    def _report(self, gcmd, record, seq=None):
+        if record.get('log_error'):
+            logging.warning("pa_line_test: could not write the log (%s)",
+                            record['log_error'])
+        use, why = record.get('pa_used'), record.get('pa_source')
+        msg = "PA test %s: %s" % (record['material'], record['result'])
         if record.get('measured_pa') is not None:
             msg += ", measured %.4f (mean %.0f mm3/s)" % (
                 record['measured_pa'], record['chosen_mean'])
@@ -602,35 +937,13 @@ class PALineTest:
                 seg.get('floor_fraction'),
                 'ok' if seg['passed'] else ','.join(seg['reasons']))
         msg += "\n  using PA %s (%s, mode %s)" % (
-            '%.4f' % use if use is not None else '-', why, s['mode'])
+            '%.4f' % use if use is not None else '-', why, record['mode'])
+        # A result that arrives after a newer test must not replace it.
+        if seq is None or seq == self.seq:
+            self.last = {k: record.get(k) for k in (
+                'result', 'reason', 'material', 'kind', 'measured_pa',
+                'pa_used', 'pa_source', 'chosen_mean', 'file')}
         gcmd.respond_info(msg)
-
-    def _write_log(self, record, samples, moves):
-        os.makedirs(self.log_dir, exist_ok=True)
-        stamp = time.strftime('%Y%m%d-%H%M%S', time.localtime(record['time']))
-        name = None
-        if samples is not None:
-            name = '%s_%s_%s.json.gz' % (stamp, record['material'],
-                                         record['kind'])
-            body = dict(record)
-            t0 = record.get('t0') or 0.
-            body['samples'] = [[round(t - t0, 5), c] for t, c in samples]
-            body['moves'] = [[round(m[0] - t0, 5), round(m[1], 5),
-                              round(m[2], 5), round(m[3], 3)] for m in moves]
-            with gzip.open(os.path.join(self.log_dir, name), 'wt') as f:
-                json.dump(body, f)
-        line = dict(record)
-        line['file'] = name
-        with open(os.path.join(self.log_dir, 'index.jsonl'), 'a') as f:
-            f.write(json.dumps(line) + '\n')
-        files = sorted(x for x in os.listdir(self.log_dir)
-                       if x.endswith('.json.gz'))
-        for old in files[:-self.log_keep]:
-            try:
-                os.remove(os.path.join(self.log_dir, old))
-            except OSError:
-                pass
-        return name
 
     def get_status(self, eventtime):
         out = dict(self.last)
@@ -641,3 +954,7 @@ class PALineTest:
 
 def load_config(config):
     return PALineTest(config)
+
+
+if __name__ == '__main__':
+    child_main()
