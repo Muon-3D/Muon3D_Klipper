@@ -25,6 +25,7 @@ START_LOCK_TIME = 5.
 START_COMMANDS = frozenset((
     'SDCARD_PRINT_FILE', 'M24', 'PRINT_START', 'RESUME', '_BED_RESUME_NOW'))
 RESTART_COMMANDS = frozenset(('RESTART', 'FIRMWARE_RESTART'))
+PAUSE_COMMANDS = frozenset(('PAUSE', ''))
 START_BUSY_MSG = ("The printer is busy, so this was not started. Try again"
                   " when it has finished.")
 START_LATE_MSG = "Starting took too long, so this was not started. Try again."
@@ -377,7 +378,7 @@ class GCodeDispatch:
         deadline = None
         if names & START_COMMANDS and not stops:
             deadline = self._start_deadline(start_by)
-        with self._client_lock(deadline, stops):
+        with self._client_lock(deadline, stops or names <= PAUSE_COMMANDS):
             self._process_commands(lines, need_ack=False, origin=origin)
     # Client requests that must not simply queue (Muon, KAN-13018).
     # Everything a client sends takes the gcode mutex, so it waits behind
@@ -404,7 +405,7 @@ class GCodeDispatch:
         if self.client_hold is not None:
             raise self.error(self.client_hold[1])
         deadline = self._start_deadline(start_by) if starts else None
-        with self._client_lock(deadline):
+        with self._client_lock(deadline, not starts):
             self._process_commands(script.split('\n'), need_ack=False)
     def _start_deadline(self, start_by):
         # start_by is when the caller gives up, on this computer's
@@ -416,7 +417,9 @@ class GCodeDispatch:
             deadline = min(deadline, now + start_by - time.monotonic())
         return deadline
     @contextlib.contextmanager
-    def _client_lock(self, deadline=None, stops=False):
+    def _client_lock(self, deadline=None, keep=False):
+        # keep: a stop or a pause that was already queued when a hold began
+        # still runs after it
         holds = self.client_hold_count
         if deadline is not None:
             # Wait for a free mutex without queueing on it, so that giving
@@ -433,7 +436,7 @@ class GCodeDispatch:
                     raise self.error(START_BUSY_MSG)
                 now = reactor.pause(min(deadline, now + .050))
         with self.mutex:
-            if self.client_hold_count != holds and not stops:
+            if self.client_hold_count != holds and not keep:
                 raise self.error(HOLD_DROPPED_MSG)
             yield
     def _stop_running_line(self):

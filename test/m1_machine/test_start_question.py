@@ -376,6 +376,37 @@ class StartQuestion(unittest.TestCase):
         self.assertIn('Not done', rig.home.error)
         self.assertStill(rig)
 
+    def test_a_pause_asked_for_before_the_wait_is_kept(self):
+        # It pauses the print once it runs, and does nothing if it never does
+        for goes_on in (True, False):
+            for how in ('request', 'script'):
+                with self.subTest(goes_on=goes_on, how=how):
+                    def scenario(rig):
+                        rig._macro('SLOW_START', {
+                            'abortable': 'True', 'gcode':
+                            'SLOW\nMACHINE_WAIT_READY ACTION=print'})
+                        rig.gcode.register_command(
+                            'SLOW', lambda gcmd: rig.wait(0.4))
+                        rig.plate(False)
+                        rig.start(lines=('SLOW_START', 'STEP NAME=body'))
+                        rig.wait(0.1)
+                        rig.r = (rig.script('PAUSE') if how == 'script' else
+                                 rig.request('pause_resume/pause'))
+                        assert rig.wait_until(lambda: rig.gate() is not None)
+                        if goes_on:
+                            rig.plate(True)
+                            rig.yes(rig.question())
+                        else:
+                            rig.answered(rig.request('pause_resume/cancel'))
+                        rig.answered(rig.r)
+                        rig.ended()
+                    rig = self.play(scenario)
+                    self.assertIsNone(rig.r.error)
+                    self.assertEqual(rig.state(),
+                                     'paused' if goes_on else 'cancelled')
+                    if not goes_on:
+                        self.assertStill(rig)
+
     def test_heaters_off_lights_and_status_work_meanwhile(self):
         def scenario(rig):
             rig.start_without_plate()
