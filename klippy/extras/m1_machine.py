@@ -77,6 +77,7 @@
 # print, and nothing starts by itself afterwards. start_hold: False (config)
 # turns the hold off, back to the old continue-by-itself behaviour.
 import logging
+import time
 
 # --- Reason codes --------------------------------------------------------
 # The UI owns the wording (ADR 0051); these are the default English texts
@@ -339,7 +340,10 @@ class M1Machine:
         # forgets it with the print.
         self.start_hold = config.getboolean('start_hold', True)
         self.hold = None               # see _hold_begin
-        self.hold_seq = 0              # the last hold's id
+        # The last hold's id. Seeded from the wall clock in ms, not 0, so a
+        # press sent for a hold before a restart cannot name a hold after it
+        # (exact in JSON: below 2**53 for some 280 000 years).
+        self.hold_seq = int(time.time() * 1000.)
         webhooks = printer.lookup_object('webhooks', None)
         if webhooks is not None:
             webhooks.register_endpoint(START_CONFIRM_ENDPOINT,

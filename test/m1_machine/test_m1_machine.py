@@ -10,6 +10,7 @@
 # plate is exercised by fitting the plate at t+5 s.
 import os
 import sys
+import time
 import unittest
 
 KLIPPY = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -392,6 +393,10 @@ class Machine:
                 ('webhooks', FakeWebhooks())):
             p.objects[name] = obj
         self.m1 = m1_machine.M1Machine(FakeConfig(p, cfg))
+        # Hold ids from 1, for readable tests. The real seed (the clock) is
+        # TestStartHold.test_hold_ids_are_not_reused_after_a_restart's.
+        self.seed = self.m1.hold_seq
+        self.m1.hold_seq = 0
         p.objects['m1_machine'] = self.m1
         p.handlers['klippy:connect']()
         p.handlers['klippy:ready']()
@@ -923,7 +928,6 @@ class TestStartHold(unittest.TestCase):
             m.run('MACHINE_WAIT_READY', ACTION='print')
         fresh = Machine()
         self.assertIsNone(fresh.m1.hold)
-        self.assertEqual(fresh.m1.hold_seq, 0)
         self.assertIsNone(fresh.gate())
         self.assertEqual(fresh.confirm()['reason'], 'not holding')
         path = os.path.join(KLIPPY, 'extras', 'm1_machine.py')
@@ -931,6 +935,18 @@ class TestStartHold(unittest.TestCase):
             text = f.read()
         for saver in ('save_variables', 'SAVE_VARIABLE', 'open('):
             self.assertNotIn(saver, text)
+
+    def test_hold_ids_are_not_reused_after_a_restart(self):
+        # A press in flight across a restart names an old id: the module
+        # built again must not count from 1 and hand that id out again.
+        a = m1_machine.M1Machine(FakeConfig(Machine().printer, {}))
+        self.assertGreater(a.hold_seq, 10 ** 12)
+        self.assertLess(a.hold_seq, 2 ** 53)
+        old_ids = set(range(1, 1000))
+        time.sleep(0.002)
+        b = m1_machine.M1Machine(FakeConfig(Machine().printer, {}))
+        self.assertGreater(b.hold_seq, a.hold_seq)
+        self.assertFalse({b.hold_seq + 1} & old_ids)
 
     def test_batch_mode_still_skips_it(self):
         m = Machine()
