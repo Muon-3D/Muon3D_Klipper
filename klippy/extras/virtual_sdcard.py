@@ -7,6 +7,14 @@ import os, sys, logging, io
 
 VALID_GCODE_EXTS = ['gcode', 'g', 'gco']
 
+# Muon (KAN-13018): a started file runs its first command within this long,
+# or the print ends without having done anything.  The start request got the
+# gcode mutex in time (gcode.py START_LOCK_TIME), but commands already queued
+# on it still go before the file.
+FIRST_LINE_TIME = 5.
+FIRST_LINE_MSG = ("The printer was busy, so the print was not started. Try"
+                  " again when it has finished.")
+
 DEFAULT_ERROR_GCODE = """
 {% if 'heaters' in printer %}
    TURN_OFF_HEATERS
@@ -30,6 +38,8 @@ class VirtualSD:
         self.work_timer = None
         # Set by request_cancel() until do_cancel() runs, see there
         self.cancel_pending = False
+        # By when the first command must run (None once it has)
+        self.first_line_by = None
         # Error handling
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.on_error_gcode = gcode_macro.load_template(
@@ -175,6 +185,7 @@ class VirtualSD:
             filename = filename[1:]
         self._load_file(gcmd, filename, check_subdirs=True)
         self.do_resume()
+        self.first_line_by = self.reactor.monotonic() + FIRST_LINE_TIME
     def cmd_M20(self, gcmd):
         # List SD card
         files = self.get_file_list()
@@ -219,6 +230,8 @@ class VirtualSD:
     def cmd_M24(self, gcmd):
         # Start/resume SD print
         self.do_resume()
+        if not self.file_position:
+            self.first_line_by = self.reactor.monotonic() + FIRST_LINE_TIME
     def cmd_M25(self, gcmd):
         # Pause SD print
         self.do_pause()
@@ -279,11 +292,20 @@ class VirtualSD:
                 continue
             # Pause if any other request is pending in the gcode class
             if gcode_mutex.test():
-                self.reactor.pause(self.reactor.monotonic() + 0.050)
+                now = self.reactor.monotonic()
+                if self.first_line_by is not None and now > self.first_line_by:
+                    # Muon (KAN-13018): other commands came first for so long
+                    # that nobody expects this print to begin any more.
+                    error_message = FIRST_LINE_MSG
+                    self.gcode.respond_raw("!! " + error_message)
+                    break
+                self.reactor.pause(now + 0.050)
                 continue
             # Dispatch command
             self.cmd_from_sd = True
             line = lines.pop()
+            if line.split(';', 1)[0].strip():
+                self.first_line_by = None
             if sys.version_info.major >= 3:
                 next_file_position = self.file_position + len(line.encode()) + 1
             else:

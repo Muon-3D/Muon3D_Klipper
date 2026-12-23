@@ -244,6 +244,15 @@ is generated. However, if the G-Code command produces terminal output,
 that terminal output is not provided in the response. (Use the
 "gcode/subscribe_output" endpoint to obtain G-Code terminal output.)
 
+A script that starts a print or resumes one (SDCARD_PRINT_FILE, M24,
+PRINT_START, RESUME) is not queued for long: if pending G-Code commands do not
+complete within 5 seconds the request fails and the script does not run. The
+optional `start_by` parameter is the time (the host's `time.monotonic()`) by
+which the caller stops waiting, and can only shorten that. CANCEL_PRINT stops a
+running PRINT_START first, and M112 acts at once. While a print start waits for
+a person, scripts are refused, not queued (see
+[m1_machine](Config_Reference.md#m1_machine)).
+
 If there is a G-Code command being processed when this request is
 received, then the provided script will be queued. This delay could be
 significant (eg, if a G-Code wait for temperature command is running).
@@ -401,6 +410,19 @@ and might later produce asynchronous messages such as:
 This data can be used to render:
 * The time/force graph
 
+### m1_machine/confirm_start
+
+Available with an [m1_machine config section](Config_Reference.md#m1_machine).
+The yes to the question a print start asks after it waited for a person:
+`{"id": 123, "method": "m1_machine/confirm_start", "params":
+{"id": "3f9c21ab77e0"}}`
+
+`id` is the `confirm_id` in the `gate` field of the `m1_machine` status. The
+request does not wait for pending G-Code commands. It fails if no print start
+is waiting for an answer, if the question has been withdrawn or replaced, if
+something is missing again, or if the print is being cancelled. Sending the
+same answer again has no effect and does not fail.
+
 ### pause_resume/cancel
 
 This endpoint is similar to running the "PRINT_CANCEL" G-Code command.
@@ -417,7 +439,8 @@ example:
 `{"id": 123, "method": "pause_resume/pause"}`
 
 As with the "gcode/script" endpoint, this endpoint only completes
-after any pending G-Code commands complete.
+after any pending G-Code commands complete. It fails while a print start
+waits for a person: there is nothing to pause yet.
 
 ### pause_resume/resume
 
@@ -425,8 +448,8 @@ This endpoint is similar to running the "RESUME" G-Code command. For
 example:
 `{"id": 123, "method": "pause_resume/resume"}`
 
-As with the "gcode/script" endpoint, this endpoint only completes
-after any pending G-Code commands complete.
+Like a script with RESUME in it, it fails if pending G-Code commands do
+not complete within 5 seconds, and takes the same `start_by` parameter.
 
 ### query_endstops/status
 

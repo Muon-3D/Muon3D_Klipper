@@ -445,8 +445,10 @@ class GCodeHelper:
     def _handle_help(self, web_request):
         web_request.send(self.gcode.get_command_help())
     def _handle_script(self, web_request):
-        self.gcode.run_client_script(web_request.get_str('script'),
-                                     'webhooks')
+        # start_by (Muon): when the caller gives up on a start or a resume
+        self.gcode.run_client_script(
+            web_request.get_str('script'), 'webhooks',
+            start_by=web_request.get('start_by', None, types=(int, float)))
     def _handle_restart(self, web_request):
         self.gcode.run_client_script('restart', 'webhooks')
     def _handle_firmware_restart(self, web_request):
