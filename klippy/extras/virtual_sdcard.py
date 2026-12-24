@@ -110,6 +110,9 @@ class VirtualSD:
             return 0.
     def is_active(self):
         return self.work_timer is not None
+    def is_file_paused(self):
+        return (self.current_file is not None
+                and self.print_stats.state == 'paused')
     def do_pause(self):
         if self.work_timer is not None:
             self.must_pause_work = True
@@ -148,6 +151,19 @@ class VirtualSD:
     # G-Code commands
     def cmd_error(self, gcmd):
         raise gcmd.error("SD write not supported")
+    def _check_not_paused(self, gcmd):
+        # A pause stops the work timer, so work_timer alone does not show
+        # that a print is still loaded.
+        if self.print_stats.state != 'paused':
+            # The pause_resume flag covers a pause taken with a file selected
+            # but not running.  With no file, or after a failed print, it is
+            # left over (KAN-462) and must not block a new start.
+            pause_resume = self.printer.lookup_object('pause_resume', None)
+            if (pause_resume is None or not pause_resume.is_paused
+                    or self.current_file is None
+                    or self.print_stats.state == 'error'):
+                return
+        raise gcmd.error("A print is paused. Resume or cancel it first.")
     def _reset_file(self):
         if self.current_file is not None:
             self.do_pause()
@@ -163,12 +179,14 @@ class VirtualSD:
         if self.cmd_from_sd:
             raise gcmd.error(
                 "SDCARD_RESET_FILE cannot be run from the sdcard")
+        self._check_not_paused(gcmd)
         self._reset_file()
     cmd_SDCARD_PRINT_FILE_help = "Loads a SD file and starts the print.  May "\
         "include files in subdirectories."
     def cmd_SDCARD_PRINT_FILE(self, gcmd):
         if self.work_timer is not None:
             raise gcmd.error("SD busy")
+        self._check_not_paused(gcmd)
         self._reset_file()
         filename = gcmd.get("FILENAME")
         if filename[0] == '/':
@@ -189,6 +207,7 @@ class VirtualSD:
         # Select SD file
         if self.work_timer is not None:
             raise gcmd.error("SD busy")
+        self._check_not_paused(gcmd)
         self._reset_file()
         filename = gcmd.get_raw_command_parameters().strip()
         if filename.startswith('/'):
@@ -226,6 +245,8 @@ class VirtualSD:
         # Set SD position
         if self.work_timer is not None:
             raise gcmd.error("SD busy")
+        if self.is_file_paused():
+            raise gcmd.error("A print is paused. Resume or cancel it first.")
         pos = gcmd.get_int('S', minval=0)
         self.file_position = pos
     def cmd_M27(self, gcmd):
