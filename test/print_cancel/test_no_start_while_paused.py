@@ -123,6 +123,19 @@ class NoStartWhilePaused(unittest.TestCase):
 
         h.drive(scenario)
 
+    def test_m26_is_refused(self):
+        self.refused_while_paused('M26 S0')
+
+    def test_m26_without_a_pause_sets_the_position(self):
+        h = PausedHarness()
+
+        def scenario():
+            h.script('M23 t.gcode')
+            h.script('M26 S5')
+            self.assertEqual(h.vsd.file_position, 5)
+
+        h.drive(scenario)
+
     def test_e_after_cancel_a_start_works(self):
         h = PausedHarness()
 

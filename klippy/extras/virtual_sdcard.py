@@ -245,6 +245,8 @@ class VirtualSD:
         # Set SD position
         if self.work_timer is not None:
             raise gcmd.error("SD busy")
+        if self.is_file_paused():
+            raise gcmd.error("A print is paused. Resume or cancel it first.")
         pos = gcmd.get_int('S', minval=0)
         self.file_position = pos
     def cmd_M27(self, gcmd):
