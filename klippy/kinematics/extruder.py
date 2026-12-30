@@ -65,16 +65,17 @@ class ExtruderStepper:
             gcode.register_mux_command("SET_PRESSURE_ADVANCE", "EXTRUDER", None,
                                        self.cmd_default_SET_PRESSURE_ADVANCE,
                                        desc=self.cmd_SET_PRESSURE_ADVANCE_help)
-            gcode.register_mux_command("SET_PRESSURE_ADVANCE_CURVE", "EXTRUDER",
-                                       None, self.cmd_SET_PRESSURE_ADVANCE_CURVE,
-                                       desc=self.cmd_SET_PRESSURE_ADVANCE_CURVE_help)
+            gcode.register_mux_command(
+                "SET_PRESSURE_ADVANCE_CURVE", "EXTRUDER", None,
+                self.cmd_SET_PRESSURE_ADVANCE_CURVE,
+                desc=self.cmd_SET_PRESSURE_ADVANCE_CURVE_help)
         gcode.register_mux_command("SET_PRESSURE_ADVANCE", "EXTRUDER",
                                    self.name, self.cmd_SET_PRESSURE_ADVANCE,
                                    desc=self.cmd_SET_PRESSURE_ADVANCE_help)
-        gcode.register_mux_command("SET_PRESSURE_ADVANCE_CURVE", "EXTRUDER",
-                                   self.name,
-                                   self.cmd_SET_PRESSURE_ADVANCE_CURVE,
-                                   desc=self.cmd_SET_PRESSURE_ADVANCE_CURVE_help)
+        gcode.register_mux_command(
+            "SET_PRESSURE_ADVANCE_CURVE", "EXTRUDER", self.name,
+            self.cmd_SET_PRESSURE_ADVANCE_CURVE,
+            desc=self.cmd_SET_PRESSURE_ADVANCE_CURVE_help)
         # The curve belongs to one print and one hot end
         self.printer.register_event_handler("virtual_sdcard:reset_file",
                                             self.clear_pa_curve)
