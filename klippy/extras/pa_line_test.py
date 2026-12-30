@@ -310,12 +310,187 @@ DEFAULT_CFG = {
     'slow_level': 0.25,
     'f5_ratio_min': 0.5,
     'f5_ratio_max': 0.85,
+    # the flow curve: how far a lane may be from it, the scale (PA at
+    # 8 mm3/s), and its PA at 10 mm3/s against the slicer's default
+    'curve_max_spread': 0.40,
+    'curve_scale_min': 0.010,
+    'curve_scale_max': 0.090,
+    'curve_ratio_min': 0.5,
+    'curve_ratio_max': 1.5,
 }
 
 
 # ---------------------------------------------------------------------------
 # The decision and the log: plain data, used by both processes
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Flow curve (KAN-15193)
+# ---------------------------------------------------------------------------
+# The lag of a lane is the local pressure advance at its mean flow, and it
+# falls as the flow rises.  PLA at 215 C and PETG at 240 C on quince
+# (30 Dec 2026, 61 lines from 2 to 18 mm3/s) share one shape:
+#     pa(q) = scale * (SHAPE_BASE + SHAPE_SLOPE / q),  scale = pa(8 mm3/s)
+# so the lanes only have to find the scale, and the material is not needed.
+SHAPE_BASE, SHAPE_SLOPE = 0.540, 3.68
+CURVE_FLOW_MIN = 3.     # flat below: the lowest flow the shape is trusted at
+CURVE_FLOW_MAX = 20.    # flat above, when the print file gives no flow
+CHECK_FLOW = 10.
+# A lane that fails one of these says nothing.  The other gates only lower
+# its weight: they reject many good lanes above 8 mm3/s.
+HARD_REASONS = ('too_short', 'wrong_way_settled', 'wrong_way_1hz', 'floor',
+                'lag_out_of_range', 'fast_check_failed')
+
+
+def shape(q):
+    return SHAPE_BASE + SHAPE_SLOPE / q
+
+
+def single_pa(scale, flow, flow_min=CURVE_FLOW_MIN):
+    """The constant PA that holds the same filament at a steady flow."""
+    if flow <= flow_min:
+        return scale * shape(flow_min)
+    return scale * (shape(flow_min) * flow_min + SHAPE_BASE * (flow - flow_min)
+                    + SHAPE_SLOPE * math.log(flow / flow_min)) / flow
+
+
+def fit_curve(segs, default_pa, cfg):
+    """One scale from all usable slow lanes.  Returns a dict; 'ok' says
+    whether to use it and 'reason' why not."""
+    lanes = []
+    for r in segs:
+        if r.get('role') != 'candidate':
+            continue
+        if any(x.startswith('wrong_way') for x in r['reasons']):
+            # The load cell does not follow the melt here.  Another lane can
+            # still look right (PETG at 270 C, runs t27 and t28).
+            return {'ok': False, 'lanes': [], 'scale': None,
+                    'reason': 'the lane at %.0f mm3/s reads the wrong way'
+                    % (r['mean'],)}
+        if not r.get('lag'):
+            continue
+        if any(x in HARD_REASONS for x in r['reasons']):
+            continue
+        g = shape(r['mean'])
+        lanes.append((r['mean'], r['lag'], g, r['lag'] / g,
+                      1. if r['passed'] else .5, r['passed']))
+    out = {'ok': False, 'lanes': [l[0] for l in lanes], 'scale': None}
+    if not lanes:
+        out['reason'] = 'no usable lane'
+        return out
+    scale = (sum(w * g * y for _, y, g, _, w, _ in lanes)
+             / sum(w * g * g for _, _, g, _, w, _ in lanes))
+    spread = max(abs(l[3] / scale - 1.) for l in lanes)
+    out.update(scale=round(scale, 5), spread=round(spread, 3))
+    if len(lanes) == 1 and not lanes[0][5]:
+        out['reason'] = 'one lane, and it failed a check'
+    elif spread > cfg['curve_max_spread']:
+        out['reason'] = 'the lanes disagree by %.0f %%' % (100. * spread,)
+    elif not cfg['curve_scale_min'] <= scale <= cfg['curve_scale_max']:
+        out['reason'] = 'scale %.4f out of range' % (scale,)
+    else:
+        one = single_pa(scale, CHECK_FLOW)
+        if default_pa:
+            out['ratio'] = round(one / default_pa, 3)
+            if not (cfg['curve_ratio_min'] <= one / default_pa
+                    <= cfg['curve_ratio_max']):
+                out['reason'] = ('%.4f is too far from the default %.4f'
+                                 % (one, default_pa))
+                return out
+        out['ok'] = True
+    return out
+
+
+def scan_flows(path, area, max_bytes=3000000, max_time=1.5):
+    """The flows of a print file, weighted by volume: {'p5', 'p50', 'p99',
+    'moves', 'sampled'} or None.  A large file is read in even pieces."""
+    start = time.monotonic()
+    size = os.path.getsize(path)
+    pieces = 1 if size <= max_bytes else 24
+    chunk = size if pieces == 1 else max_bytes // pieces
+    hist, moves = {}, 0
+    with open(path, 'rb') as f:
+        head = '\n' + f.read(200000).decode('utf-8', 'replace')
+        # Absolute unless the file says otherwise, as in Klipper
+        absolute = head.rfind('\nM83') <= head.rfind('\nM82')
+        for n in range(pieces):
+            if time.monotonic() - start > max_time:
+                break
+            f.seek(n * (size - chunk) // max(pieces - 1, 1))
+            if n:
+                f.readline()
+            lines = f.read(chunk).decode('utf-8', 'replace').split('\n')
+            if n < pieces - 1:
+                lines.pop()
+            x = y = z = e = feed = None
+            for i, line in enumerate(lines):
+                if not i % 5000 and time.monotonic() - start > max_time:
+                    break
+                if line[:3] == 'G92':
+                    e = None
+                    continue
+                if line[:3] not in ('G1 ', 'G0 '):
+                    if line[:3] in ('G2 ', 'G3 '):
+                        x = y = None
+                    continue
+                nx, ny, nz, ne = x, y, z, None
+                try:
+                    for w in line.split(';', 1)[0].split()[1:]:
+                        k = w[0]
+                        if k == 'X':
+                            nx = float(w[1:])
+                        elif k == 'Y':
+                            ny = float(w[1:])
+                        elif k == 'Z':
+                            nz = float(w[1:])
+                        elif k == 'E':
+                            ne = float(w[1:])
+                        elif k == 'F':
+                            feed = float(w[1:])
+                except ValueError:
+                    continue
+                de = ne
+                if absolute and ne is not None:
+                    de = None if e is None else ne - e
+                    e = ne
+                if de and de > 0. and feed and None not in (x, y, nx, ny):
+                    dz = 0. if None in (z, nz) else nz - z
+                    d = math.sqrt((nx - x)**2 + (ny - y)**2 + dz**2)
+                    if d > .05:
+                        q = round(de * area * feed / (60. * d), 1)
+                        hist[q] = hist.get(q, 0.) + de
+                        moves += 1
+                x, y, z = nx, ny, nz
+    total = sum(hist.values())
+    if moves < 50 or not total:
+        return None
+    res, acc, want = {}, 0., [(.05, 'p5'), (.5, 'p50'), (.99, 'p99')]
+    for q in sorted(hist):
+        acc += hist[q]
+        while want and acc >= want[0][0] * total:
+            res[want.pop(0)[1]] = q
+    res.update(moves=moves, sampled=pieces > 1)
+    return res
+
+
+def make_curve(job, segs):
+    """The curve for this print, or why there is none."""
+    fit = fit_curve(segs, job['default_pa'], job['cfg'])
+    if not fit['ok']:
+        return fit
+    flows, hi = None, CURVE_FLOW_MAX
+    try:
+        if job.get('gcode_path'):
+            flows = scan_flows(job['gcode_path'], job['area'])
+    except Exception as e:
+        fit['flow_error'] = str(e)
+    if flows:
+        hi = min(max(flows['p99'], 8.), CURVE_FLOW_MAX)
+    fit.update(flows=flows, base=fit['scale'] * SHAPE_BASE,
+               slope=fit['scale'] * SHAPE_SLOPE, flow_min=CURVE_FLOW_MIN,
+               flow_max=hi)
+    return fit
+
+
 def choose_pa(job, measured):
     """(PA to set or None, why).  job: apply, no_apply, default_pa,
     pa_before."""
@@ -376,7 +551,20 @@ def run_job(job):
             record.update(result='error', reason='analysis: %s' % (e,))
         else:
             record['segments'] = segs
-            if chosen is None:
+            fit = make_curve(job, segs) if job.get('curve') else None
+            if fit is not None:
+                record['curve'] = fit
+            if fit is not None and fit['ok']:
+                # One number for the log and for a printer without the curve
+                measured = min(max(single_pa(fit['scale'], CHECK_FLOW)
+                                   * job['factor'], job['pa_min']),
+                               job['pa_max'])
+                record.update(result='passed', measured_pa=round(measured, 4),
+                              factor=job['factor'], chosen_mean=CHECK_FLOW)
+            elif fit is not None:
+                record.update(result='failed', reason=fit['reason'] if segs
+                              else 'no square wave found')
+            elif chosen is None:
                 record.update(result='failed', reason='no segment passed'
                               if segs else 'no square wave found')
             else:
@@ -499,6 +687,8 @@ class PALineTest:
             if '=' in item:
                 k, v = item.split('=', 1)
                 self.default_pa_table[k.strip().upper()] = float(v)
+        # Use the lanes to find a PA that depends on the flow (KAN-15193)
+        self.flow_curve = config.getboolean('flow_curve', False)
         self.pa_min = config.getfloat('pa_min', 0.005, minval=0.)
         self.pa_max = config.getfloat('pa_max', 0.15, above=self.pa_min)
         self.cfg = dict(DEFAULT_CFG)
@@ -593,10 +783,40 @@ class PALineTest:
         self.printer.lookup_object('gcode').run_script_from_command(
             'SET_PRESSURE_ADVANCE ADVANCE=%.4f' % (pa,))
 
-    def _current_pa(self):
+    def _extruder_stepper(self):
         ext = self.printer.lookup_object('toolhead').get_extruder()
-        es = getattr(ext, 'extruder_stepper', None)
+        return getattr(ext, 'extruder_stepper', None)
+
+    def _current_pa(self):
+        es = self._extruder_stepper()
+        curve = getattr(es, 'pa_curve', None)
+        if curve is not None and curve.default_pa is not None:
+            return curve.default_pa
         return getattr(es, 'pressure_advance', None)
+
+    def _set_curve(self, job, fit):
+        """Put the measured curve in use; False if that is not possible."""
+        try:
+            default_pa = job['default_pa']
+            if default_pa is None:
+                default_pa = job['pa_before']
+            base = fit['base'] * job['factor']
+            slope = fit['slope'] * job['factor']
+            top = base + slope / fit['flow_min']
+            if not top <= self.pa_max:
+                raise ValueError("PA %.4f at low flow is over pa_max" % (top,))
+            self._extruder_stepper().set_pa_curve(
+                base, slope, fit['flow_min'], fit['flow_max'], default_pa)
+            return True
+        except Exception as e:
+            logging.exception("pa_line_test: could not set the curve")
+            fit.update(ok=False, reason='could not set the curve: %s' % (e,))
+            return False
+
+    def _gcode_path(self):
+        v_sd = self.printer.lookup_object('virtual_sdcard', None)
+        path = getattr(v_sd, 'file_path', None)
+        return path() if path is not None else None
 
     # --- commands --------------------------------------------------------
     # Both commands run inside the print file.  Klipper shuts the printer
@@ -763,12 +983,14 @@ class PALineTest:
     def _analyse(self, gcmd, s, record, samples, moves, area=None,
                  press_dir=None, floor=None):
         apply = (s['mode'] == 'apply' and not s['no_apply']
-                 and s['material'] in self.apply_materials)
+                 and (s['material'] in self.apply_materials
+                      or '*' in self.apply_materials))
         job = {'record': record, 'samples': samples, 'moves': moves,
                'area': area, 'press_dir': press_dir, 'floor': floor,
                'cfg': self.cfg,
                'factor': self.factors.get(s['material'], 1.0),
                'pa_min': self.pa_min, 'pa_max': self.pa_max,
+               'curve': self.flow_curve, 'gcode_path': self._gcode_path(),
                'apply': apply, 'no_apply': s['no_apply'],
                'default_pa': s['default_pa'], 'pa_before': s['pa_before'],
                'log_dir': self.log_dir, 'log_keep': self.log_keep}
@@ -825,7 +1047,13 @@ class PALineTest:
             self._reap(child)
         measured = record.get('measured_pa')
         use, why = choose_pa(job, measured)
-        if use is not None:
+        fit = record.get('curve')
+        if why == 'measured' and fit is not None:
+            if self._set_curve(job, fit):
+                why = 'curve'
+            else:
+                use, why = choose_pa(job, None)
+        if use is not None and why != 'curve':
             self._set_pa(gcmd, use)
         record.update(pa_used=use, pa_source=why)
         self._log_line(record)
@@ -936,13 +1164,20 @@ class PALineTest:
                 seg['mean'], seg.get('lag', 0.), seg.get('slope'),
                 seg.get('floor_fraction'),
                 'ok' if seg['passed'] else ','.join(seg['reasons']))
+        fit = record.get('curve') or {}
+        if fit.get('ok'):
+            f = record.get('factor') or 1.
+            msg += "\n  curve: PA %s" % (', '.join(
+                '%.4f at %g' % (f * (fit['base'] + fit['slope'] / q), q)
+                for q in sorted({fit['flow_min'], min(8., fit['flow_max']),
+                                 fit['flow_max']})),) + " mm3/s"
         msg += "\n  using PA %s (%s, mode %s)" % (
             '%.4f' % use if use is not None else '-', why, record['mode'])
         # A result that arrives after a newer test must not replace it.
         if seq is None or seq == self.seq:
             self.last = {k: record.get(k) for k in (
                 'result', 'reason', 'material', 'kind', 'measured_pa',
-                'pa_used', 'pa_source', 'chosen_mean', 'file')}
+                'pa_used', 'pa_source', 'chosen_mean', 'file', 'curve')}
         gcmd.respond_info(msg)
 
     def get_status(self, eventtime):

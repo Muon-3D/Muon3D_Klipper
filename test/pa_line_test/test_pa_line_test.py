@@ -172,6 +172,9 @@ class Config(object):
     def getfloat(self, k, default=None, minval=None, above=None):
         return float(self.opts.get(k, default))
 
+    def getboolean(self, k, default=None):
+        return bool(self.opts.get(k, default))
+
     def getchoice(self, k, choices, default):
         return choices[self.opts.get(k, default)]
 
@@ -706,6 +709,124 @@ def test_child_gets_no_inherited_descriptors():
     finally:
         child.close()
         tmp.close()
+
+
+# --- the flow curve (KAN-15193) -------------------------------------------
+CFG = dict(pa.DEFAULT_CFG)
+
+
+def lane(mean, lag, reasons=(), role='candidate'):
+    return {'mean': mean, 'lag': lag, 'role': role, 'reasons': list(reasons),
+            'passed': not reasons}
+
+
+def test_curve_two_lanes():
+    fit = pa.fit_curve([lane(5., .0364), lane(9., .0261),
+                        lane(5., .02, role='check')], .0525, CFG)
+    assert fit['ok'] and abs(fit['scale'] - .0283) < .0005, fit
+
+
+def test_curve_soft_gate_is_no_veto():
+    fit = pa.fit_curve([lane(5., .0364), lane(9., .0261, ['harmonic_ratio'])],
+                       .0525, CFG)
+    assert fit['ok'] and len(fit['lanes']) == 2, fit
+
+
+def test_curve_refused():
+    for segs, default_pa, word in (
+            ([], .05, 'no usable lane'),
+            ([lane(5., .0364), lane(9., .0261, ['wrong_way_settled'])], .0525,
+             'wrong way'),
+            ([lane(9., .0261, ['halves_disagree'])], .0525, 'one lane'),
+            ([lane(5., .020), lane(9., .06)], .0525, 'disagree'),
+            ([lane(5., .0364), lane(9., .0261)], .15, 'too far'),
+            ([lane(5., .0364), lane(9., .0261)], .02, 'too far'),
+            ([lane(5., .119), lane(9., .09)], None, 'out of range')):
+        fit = pa.fit_curve(segs, default_pa, CFG)
+        assert not fit['ok'] and word in fit['reason'], (word, fit)
+
+
+def write_gcode(path, n=400, size=0, mode='M83'):
+    # n moves of 10 mm at 5 mm3/s, then n at 12 mm3/s
+    with open(path, 'w') as f:
+        f.write('%s\nG92 E0\nG1 X0 Y0 F6000\n' % (mode,))
+        e = 0.
+        for q in (5., 12.):
+            for i in range(n):
+                de = q / AREA * .1
+                e = de if mode == 'M83' else e + de
+                f.write('G1 X10 Y0 E%.5f F6000 ; x\n' % (e,))
+                f.write('G1 X0 Y0 F12000\n')
+        f.write(';' * size)
+
+
+def test_scan_flows():
+    tmp = tempfile.mkdtemp()
+    try:
+        path = os.path.join(tmp, 'a.gcode')
+        for mode in ('M83', 'M82', '; not said'):
+            write_gcode(path, mode=mode)
+            r = pa.scan_flows(path, AREA)
+            assert abs(r['p99'] - 12.) < .11 and abs(r['p5'] - 5.) < .11, r
+        write_gcode(path, n=20000)
+        r = pa.scan_flows(path, AREA, max_bytes=100000)
+        assert r['sampled'] and abs(r['p99'] - 12.) < .11, r
+        with open(path, 'wb') as f:
+            f.write(b'\xff\x00G1 X E F\nG1 Xq\n' * 500)
+        assert pa.scan_flows(path, AREA) is None
+    finally:
+        shutil.rmtree(tmp)
+
+
+def curve_e2e(gcode=None, fail_set=False, **opts):
+    calls = []
+
+    def setup(t, printer):
+        t.flow_curve = True
+        for k, v in opts.items():
+            setattr(t, k, v)
+        es = printer.toolhead.get_extruder().extruder_stepper
+
+        def set_pa_curve(*a):
+            if fail_set:
+                raise RuntimeError('no')
+            calls.append(a)
+        es.set_pa_curve = set_pa_curve
+        if gcode:
+            t._gcode_path = lambda: gcode
+    return e2e(mode='apply', setup=setup) + (calls,)
+
+
+def test_curve_is_applied():
+    tmp = tempfile.mkdtemp()
+    try:
+        path = os.path.join(tmp, 'a.gcode')
+        write_gcode(path)
+        printer, t, end, idx, files, calls = curve_e2e(path)
+        assert idx[0]['pa_source'] == 'curve', idx
+        (base, slope, lo, hi, default_pa), = calls
+        assert abs(base + slope / 8. - .061) < .004, calls
+        assert lo == 3. and abs(hi - 12.) < .11 and default_pa == .062, calls
+        # Nothing after the curve may set a single value
+        assert printer.scripts == ['SET_PRESSURE_ADVANCE ADVANCE=0.0010']
+        assert 'curve: PA' in end.said[-1], end.said
+    finally:
+        shutil.rmtree(tmp)
+
+
+def test_curve_without_a_readable_file():
+    for path in (None, '/does/not/exist.gcode'):
+        printer, t, end, idx, files, calls = curve_e2e(path)
+        assert idx[0]['pa_source'] == 'curve' and calls[0][3] == 20., idx
+
+
+def test_curve_falls_back_to_the_default():
+    for opts in ({'fail_set': True}, {'pa_max': .05},
+                 {'cfg': dict(CFG, curve_ratio_max=1.0)}):
+        with Warnings():
+            printer, t, end, idx, files, calls = curve_e2e(**opts)
+        assert not calls and idx[0]['pa_source'] == 'default', (opts, idx)
+        assert printer.scripts[-1] == DEFAULT, printer.scripts
 
 
 if __name__ == '__main__':
