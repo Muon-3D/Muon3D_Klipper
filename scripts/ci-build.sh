@@ -368,6 +368,11 @@ start_test heatsink_print_floor "Test heatsink fan print floor"
 $PYTHON test/temperature_fan/test_heatsink_print_floor.py
 finish_test heatsink_print_floor "Test heatsink fan print floor"
 
+# MUON (KAN-15203): a fan on a hot-plug MCU runs again after a reconnect.
+start_test fan_reconnect "Test fan speed is resent after an MCU reconnect"
+$PYTHON test/temperature_fan/test_fan_reconnect.py
+finish_test fan_reconnect "Test fan speed is resent after an MCU reconnect"
+
 # MUON: cancelling a print while PRINT_START runs. Real reactor, gcode and
 # virtual_sdcard, no MCU: the batch-mode .test files above cannot send a
 # webhook from a second greenlet, which is the whole of the case.
