@@ -72,6 +72,10 @@ class Fan:
         self.gcrq.next_min_flush_time = max(self.gcrq.next_min_flush_time,
                                             print_time)
         self.set_speed(self.wanted_value, print_time)
+        # Keep flushing until such a queued request is due, or it would wait
+        # for the next move and go out in the past then
+        self.gcrq.motion_queuing.note_mcu_movequeue_activity(
+            self.gcrq.next_min_flush_time, is_step_gen=False)
     def _note_sent_speed(self, value):
         # MUON: MCU_pwm drops a command for a disconnected mcu, so status
         # keeps the last speed that was really sent

@@ -131,12 +131,18 @@ class HotplugMcu(Mcu):
 class MotionQueuing:
     def __init__(self):
         self.flush = []
+        self.need_flush_time = 0.
 
     def register_flush_callback(self, cb):
         self.flush.append(cb)
 
     def note_mcu_movequeue_activity(self, t, is_step_gen=True):
-        pass
+        self.need_flush_time = max(self.need_flush_time, t)
+
+    def run_flush(self):
+        # As the flush timer: no further than the noted activity + .250
+        for cb in self.flush:
+            cb(self.need_flush_time + .250, 0.)
 
 
 class Sensor:
@@ -311,16 +317,20 @@ class FanReconnect(Base):
         self.assertEqual(self.speed(f), 1.)
 
     def test_stale_queued_request_is_not_sent_in_the_past(self):
-        f = self.make()
-        f.set_speed(1.)
-        self.mcu.disconnect()
-        f.gcrq._queue_request(self.printer.reactor.now + .1, .4)
-        self.wait(20.)
-        self.mcu.reconnect()
-        self.assertEqual(self.duty(f), 1.)
-        for cb in self.printer.mq.flush:
-            cb(self.printer.reactor.now + 5., 0.)
-        self.assertAlmostEqual(self.duty(f), .4, places=2)
+        # Due before the resend, right after it, or long ago; with no move
+        # after it, the flush timer itself must still send it.
+        for due in (-20., .2, .35):
+            for kick in (0., 1.):
+                f = self.make(kick_start_time=kick)
+                f.set_speed(1.)
+                self.mcu.disconnect()
+                self.wait(20.)
+                f.gcrq._queue_request(self.printer.reactor.now + due, .4)
+                self.mcu.reconnect()
+                self.assertEqual(self.duty(f), 1.)
+                self.printer.mq.run_flush()
+                self.assertAlmostEqual(self.duty(f), .4, places=2)
+                self.assertEqual(f.gcrq.rqueue, [])
 
     def test_max_power_is_not_applied_twice(self):
         f = self.make(max_power=.5)
