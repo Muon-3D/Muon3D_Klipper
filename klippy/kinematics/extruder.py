@@ -6,11 +6,47 @@
 import math, logging
 import stepper, chelper
 
+# MUON (KAN-15193): pressure advance that depends on the flow q (mm^3/s):
+#   pa(q) = base + slope / q   between flow_min and flow_max, flat outside.
+# default_pa is the single value the curve replaces.  The slicer sends that
+# value again after the start G-code; see cmd_SET_PRESSURE_ADVANCE.
+class PACurve:
+    def __init__(self, base, slope, flow_min, flow_max, default_pa=None):
+        vals = (base, slope, flow_min, flow_max)
+        if not all(math.isfinite(v) for v in vals) or base < 0. \
+                or slope < 0. or not 0. < flow_min <= flow_max:
+            raise ValueError("invalid pressure advance curve %s" % (vals,))
+        self.base, self.slope = float(base), float(slope)
+        self.flow_min, self.flow_max = float(flow_min), float(flow_max)
+        self.default_pa = default_pa
+    def local_pa(self, flow):
+        flow = min(max(flow, self.flow_min), self.flow_max)
+        return self.base + self.slope / flow
+    def single_pa(self, flow):
+        # The constant PA that holds the same filament at this steady flow
+        if flow <= self.flow_min:
+            return self.local_pa(flow)
+        top = min(flow, self.flow_max)
+        held = (self.local_pa(self.flow_min) * self.flow_min
+                + self.base * (top - self.flow_min)
+                + self.slope * math.log(top / self.flow_min)
+                + self.local_pa(self.flow_max) * (flow - top))
+        return held / flow
+    def get_status(self):
+        return {'base': self.base, 'slope': self.slope,
+                'flow_min': self.flow_min, 'flow_max': self.flow_max}
+
+# Flow at which a curve is shown as one number (mm^3/s)
+PA_CURVE_SHOW_FLOW = 10.
+
 class ExtruderStepper:
     def __init__(self, config):
         self.printer = config.get_printer()
         self.name = config.get_name().split()[-1]
         self.pressure_advance = self.pressure_advance_smooth_time = 0.
+        self.pa_curve = None
+        self.filament_area = math.pi * (config.getfloat(
+            'filament_diameter', 1.75, above=0.) * .5)**2
         self.config_pa = config.getfloat('pressure_advance', 0., minval=0.)
         self.config_smooth_time = config.getfloat(
                 'pressure_advance_smooth_time', 0.040, above=0., maxval=.200)
@@ -29,9 +65,25 @@ class ExtruderStepper:
             gcode.register_mux_command("SET_PRESSURE_ADVANCE", "EXTRUDER", None,
                                        self.cmd_default_SET_PRESSURE_ADVANCE,
                                        desc=self.cmd_SET_PRESSURE_ADVANCE_help)
+            gcode.register_mux_command(
+                "SET_PRESSURE_ADVANCE_CURVE", "EXTRUDER", None,
+                self.cmd_SET_PRESSURE_ADVANCE_CURVE,
+                desc=self.cmd_SET_PRESSURE_ADVANCE_CURVE_help)
         gcode.register_mux_command("SET_PRESSURE_ADVANCE", "EXTRUDER",
                                    self.name, self.cmd_SET_PRESSURE_ADVANCE,
                                    desc=self.cmd_SET_PRESSURE_ADVANCE_help)
+        gcode.register_mux_command(
+            "SET_PRESSURE_ADVANCE_CURVE", "EXTRUDER", self.name,
+            self.cmd_SET_PRESSURE_ADVANCE_CURVE,
+            desc=self.cmd_SET_PRESSURE_ADVANCE_CURVE_help)
+        # The curve belongs to one print and one hot end
+        self.printer.register_event_handler("virtual_sdcard:reset_file",
+                                            self.clear_pa_curve)
+        mcu = self.stepper.get_mcu()
+        if hasattr(mcu, "get_non_critical_reconnect_event_name"):
+            self.printer.register_event_handler(
+                mcu.get_non_critical_reconnect_event_name(),
+                self.clear_pa_curve)
         gcode.register_mux_command("SET_EXTRUDER_ROTATION_DISTANCE", "EXTRUDER",
                                    self.name, self.cmd_SET_E_ROTATION_DISTANCE,
                                    desc=self.cmd_SET_E_ROTATION_DISTANCE_help)
@@ -43,6 +95,8 @@ class ExtruderStepper:
     def get_status(self, eventtime):
         return {'pressure_advance': self.pressure_advance,
                 'smooth_time': self.pressure_advance_smooth_time,
+                'pressure_advance_curve': (self.pa_curve.get_status()
+                                           if self.pa_curve else None),
                 'motion_queue': self.motion_queue}
     def find_past_position(self, print_time):
         mcu_pos = self.stepper.get_past_mcu_position(print_time)
@@ -64,7 +118,26 @@ class ExtruderStepper:
         self.stepper.set_trapq(extruder.get_trapq())
         self.motion_queue = extruder_name
         motion_queuing.check_step_generation_scan_windows()
-    def _set_pressure_advance(self, pressure_advance, smooth_time):
+    def set_pa_curve(self, base, slope, flow_min, flow_max, default_pa=None):
+        self._use_pa_curve(PACurve(base, slope, flow_min, flow_max,
+                                   default_pa))
+    def _use_pa_curve(self, curve, smooth_time=None):
+        # MUON: self.pressure_advance keeps one number that stands for the
+        # curve, so status, the UIs and a step up or down from it make sense
+        if smooth_time is None:
+            smooth_time = (self.pressure_advance_smooth_time
+                           or self.config_smooth_time)
+        self._set_pressure_advance(curve.single_pa(PA_CURVE_SHOW_FLOW),
+                                   smooth_time, curve)
+    def clear_pa_curve(self):
+        curve = self.pa_curve
+        if curve is None:
+            return
+        pa = curve.default_pa
+        if pa is None:
+            pa = self.config_pa or self.pressure_advance
+        self._set_pressure_advance(pa, self.pressure_advance_smooth_time)
+    def _set_pressure_advance(self, pressure_advance, smooth_time, curve=None):
         old_smooth_time = self.pressure_advance_smooth_time
         if not self.pressure_advance:
             old_smooth_time = 0.
@@ -74,6 +147,13 @@ class ExtruderStepper:
         toolhead = self.printer.lookup_object("toolhead")
         ffi_main, ffi_lib = chelper.get_ffi()
         espa = ffi_lib.extruder_set_pressure_advance
+        if curve is not None:
+            area = self.filament_area
+            def espa(sk, print_time, pa, smooth_time):
+                ffi_lib.extruder_set_pressure_advance_curve(
+                    sk, print_time, curve.flow_min / area,
+                    curve.flow_max / area, curve.base, curve.slope / area,
+                    smooth_time)
         if new_smooth_time != old_smooth_time:
             # Need full kinematic flush to change the smooth time
             toolhead.flush_step_generation()
@@ -86,6 +166,7 @@ class ExtruderStepper:
                                         pressure_advance, new_smooth_time))
         self.pressure_advance = pressure_advance
         self.pressure_advance_smooth_time = smooth_time
+        self.pa_curve = curve
     cmd_SET_PRESSURE_ADVANCE_help = "Set pressure advance parameters"
     def cmd_default_SET_PRESSURE_ADVANCE(self, gcmd):
         extruder = self.printer.lookup_object('toolhead').get_extruder()
@@ -101,12 +182,59 @@ class ExtruderStepper:
         smooth_time = gcmd.get_float('SMOOTH_TIME',
                                      self.pressure_advance_smooth_time,
                                      minval=0., maxval=.200)
+        if self._keep_pa_curve(gcmd, pressure_advance, smooth_time):
+            gcmd.respond_info("pressure_advance: %.6f ignored, the measured"
+                              " curve stays in use" % (pressure_advance,),
+                              log=False)
+            return
         self._set_pressure_advance(pressure_advance, smooth_time)
         msg = ("pressure_advance: %.6f\n"
                "pressure_advance_smooth_time: %.6f"
                % (pressure_advance, smooth_time))
         self.printer.set_rollover_info(self.name, "%s: %s" % (self.name, msg))
         gcmd.respond_info(msg, log=False)
+    def _keep_pa_curve(self, gcmd, pressure_advance, smooth_time):
+        # MUON: the slicer sends the filament's default again after the PA
+        # test.  Only that value, and only from the print file, leaves the
+        # measured curve in use.  A person, or a calibration print that
+        # changes the value, always gets what they ask for.
+        curve = self.pa_curve
+        if curve is None:
+            return False
+        if gcmd.get('ADVANCE', None) is None:
+            # Only a new smooth time
+            if smooth_time and smooth_time != self.pressure_advance_smooth_time:
+                self._use_pa_curve(curve, smooth_time)
+            return bool(smooth_time)
+        v_sd = self.printer.lookup_object('virtual_sdcard', None)
+        return (curve.default_pa is not None and v_sd is not None
+                and v_sd.is_cmd_from_sd()
+                and abs(pressure_advance - curve.default_pa) < .00005)
+    cmd_SET_PRESSURE_ADVANCE_CURVE_help = (
+        "Set a pressure advance that depends on the flow (ENABLE=0: off)")
+    def cmd_SET_PRESSURE_ADVANCE_CURVE(self, gcmd):
+        if not gcmd.get_int('ENABLE', 1):
+            self.clear_pa_curve()
+            gcmd.respond_info("pressure_advance: %.6f, no curve"
+                              % (self.pressure_advance,))
+            return
+        base = gcmd.get_float('BASE', minval=0., maxval=.5)
+        slope = gcmd.get_float('SLOPE', minval=0., maxval=2.)
+        flow_min = gcmd.get_float('FLOW_MIN', 3., above=0.)
+        flow_max = gcmd.get_float('FLOW_MAX', 20., minval=flow_min)
+        default_pa = gcmd.get_float('DEFAULT_PA', self.pressure_advance,
+                                    minval=0.)
+        if self.pa_curve is not None and gcmd.get('DEFAULT_PA', None) is None:
+            default_pa = self.pa_curve.default_pa
+        try:
+            self.set_pa_curve(base, slope, flow_min, flow_max, default_pa)
+        except ValueError as e:
+            raise gcmd.error(str(e))
+        curve = self.pa_curve
+        gcmd.respond_info(
+            "pressure_advance curve: %.4f at %g, %.4f at 10, %.4f at %g mm3/s"
+            % (curve.local_pa(flow_min), flow_min, curve.local_pa(10.),
+               curve.local_pa(flow_max), flow_max))
     cmd_SET_E_ROTATION_DISTANCE_help = "Set extruder rotation distance"
     def cmd_SET_E_ROTATION_DISTANCE(self, gcmd):
         rotation_dist = gcmd.get_float('DISTANCE', None)

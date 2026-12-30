@@ -233,6 +233,8 @@ $PYTHON test/filament_grab/test_filament_grab.py
 $PYTHON test/filament_grab/test_extruder_homing_session.py
 # PA_TEST_BEGIN/END: PA from the load cell on the start G-code's lanes
 $PYTHON test/pa_line_test/test_pa_line_test.py
+$PYTHON test/pressure_advance/test_flow_curve.py
+$PYTHON test/pressure_advance/test_curve_commands.py
 $PYTHON test/homing_abort/test_homing_abort.py
 $PYTHON test/homing_abort/test_search_cap.py
 $PYTHON test/homing_abort/test_toolhead_disconnect.py

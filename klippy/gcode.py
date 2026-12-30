@@ -6,6 +6,10 @@
 import os, re, logging, collections, shlex, operator
 import greenlet
 
+# A line that asks for the print to pause or be cancelled
+STOP_REQUEST_R = re.compile(
+    r'^\s*(?:N[0-9]+\s*)?(?:PAUSE|CANCEL_PRINT)(?![A-Z0-9_])', re.I | re.M)
+
 class CommandError(Exception):
     pass
 
@@ -333,12 +337,18 @@ class GCodeDispatch:
         if (self._abort_msg is not None and not self._abort_hold
                 and greenlet.getcurrent() is self._abort_owner):
             raise CommandAbort(self._abort_msg)
+    def note_stop_request(self, script):
+        # Told on arrival: the script itself waits for the mutex, which the
+        # command in hand may hold while it waits on optional work.
+        if STOP_REQUEST_R.search(script):
+            self.printer.send_event("pause_resume:stop_requested")
     def run_client_script(self, script, origin, abortable=False):
         # The doors a client uses. Only the commands on this level are
         # checked; see muon_guard.  abortable: see run_abortable_script().
         if abortable:
             self.run_abortable_script(script, origin)
             return
+        self.note_stop_request(script)
         with self.mutex:
             self._process_commands(script.split('\n'), need_ack=False,
                                    origin=origin)
@@ -548,6 +558,8 @@ class GCodeIO:
         pending_commands = self.pending_commands
         pending_commands.extend(lines)
         self.pipe_is_active = True
+        for line in lines:
+            self.gcode.note_stop_request(line)
         # Special handling for debug file input EOF
         if not data and self.is_fileinput:
             if not self.is_processing_data:
