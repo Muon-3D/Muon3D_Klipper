@@ -5,6 +5,8 @@
 # zeroed -- and its warning every 3 s. HOTEND_FAN_CHECK was already capped.
 # This runs the shipped fan.cfg checks through klippy's GCodeDispatch and
 # GCodeMacro (test_m1_heater_before_leds's M1) with the routine recorded.
+# KAN-15203: HOTEND_FAN_CHECK's tach arm is off on B1 and its
+# over-temperature arm still trips.
 #
 #   python3 scripts/test_m1_fan_stoppage.py   (or: pytest <this file>)
 #
@@ -135,6 +137,66 @@ class FanTripsOnce(_M1TestCase):
     def test_psu_fan_trips_once(self):
         self.check_one('PSU_FAN_CHECK', 'ps_stop_count', 'Power Supply',
                        PSU_FIRST)
+
+
+class HotendFanCheck(_M1TestCase):
+    # KAN-15203: the B1 heatsink fan's tach is faulty and always reads 0 rpm,
+    # so the stall arm is switched off (variable_tach_stall_check: 0) and a
+    # noise pulse can not arm it. The over-temperature arm needs no tach.
+    MACRO = 'HOTEND_FAN_CHECK'
+
+    def setUp(self):
+        super().setUp()
+        self.m1.gcode.register_command('FAN_STOPPAGE_ROUTINE', None)
+        self.m1.gcode.register_command('FAN_STOPPAGE_ROUTINE',
+                                       self.m1._record)
+        self.fan = {'temperature': 40.0, 'speed': 1.0, 'rpm': 0.0}
+        self.m1.printer.add_object('temperature_fan toolhead_heatsink',
+                                   Status(self.fan))
+        self.m1.printer.add_object('temperature_sensor toolhead_fan_air',
+                                   Status({'temperature': 35.0}))
+        self.m1.print_stats['state'] = 'printing'
+        self.m1.timeline.clear()
+
+    def run_passes(self, count):
+        for i in range(count):
+            self.m1.run(self.MACRO)
+
+    def trips(self):
+        # Not the repeat that cuts a heat request while the fault stands: the
+        # recorded routine leaves the extruder target up.
+        return [line for line in self.m1.timeline
+                if line.startswith('FAN_STOPPAGE_ROUTINE')
+                and 'not confirmed' not in line]
+
+    def noise_pulse_then_zero(self):
+        self.run_passes(2)
+        self.fan['rpm'] = 30.0
+        self.run_passes(1)
+        self.fan['rpm'] = 0.0
+        self.run_passes(20)
+
+    def test_stall_arm_is_off_and_can_not_arm_itself(self):
+        self.noise_pulse_then_zero()
+        self.assertEqual(self.trips(), [])
+        self.assertEqual([line for line in self.m1.timeline
+                          if line.startswith('M118')], [])
+        self.assertEqual(self.m1.macro_vars(self.MACRO)['tacho_seen'], 0)
+        self.assertEqual(self.m1.macro_vars(self.MACRO)['tach_stall_check'],
+                         0)
+
+    def test_stall_arm_works_when_switched_on(self):
+        self.m1.run('SET_GCODE_VARIABLE MACRO=HOTEND_FAN_CHECK'
+                    ' VARIABLE=tach_stall_check VALUE=1')
+        self.noise_pulse_then_zero()
+        self.assertEqual(len(self.trips()), 1)
+
+    def test_over_temperature_arm_needs_no_tach(self):
+        self.fan['temperature'] = 61.0
+        self.run_passes(MAX_STOPS - 1)
+        self.assertEqual(self.trips(), [])
+        self.run_passes(5)
+        self.assertEqual(len(self.trips()), 1)
 
 
 if __name__ == '__main__':

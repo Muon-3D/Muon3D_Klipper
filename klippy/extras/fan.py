@@ -5,10 +5,16 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 from . import pulse_counter, output_pin
 
+# MUON (KAN-15203): how far ahead a reconnected mcu is sent its fan speed.
+# MCU_pwm._build_config may have scheduled the start value .200 ahead, and a
+# later command must come after that one.
+RECONNECT_RESEND_TIME = 0.500
+
 class Fan:
     def __init__(self, config, default_shutdown_speed=0.):
         self.printer = config.get_printer()
         self.last_fan_value = self.last_req_value = 0.
+        self.wanted_value = 0.
         # Read config
         self.max_power = config.getfloat('max_power', 1., above=0., maxval=1.)
         self.kick_start_time = config.getfloat('kick_start_time', 0.1,
@@ -43,11 +49,37 @@ class Fan:
         # Register callbacks
         self.printer.register_event_handler("gcode:request_restart",
                                             self._handle_request_restart)
+        # MUON (KAN-15203): a non-critical mcu (the M1 toolhead) comes back
+        # from a reconnect with this pwm at its start value, off
+        mcu = self.mcu_fan.get_mcu()
+        if hasattr(mcu, "get_non_critical_reconnect_event_name"):
+            self.printer.register_event_handler(
+                mcu.get_non_critical_reconnect_event_name(),
+                self._handle_mcu_reconnect)
 
     def get_mcu(self):
         return self.mcu_fan.get_mcu()
+    def _handle_mcu_reconnect(self):
+        # The mcu is configured again and its fan is off. Forget the speed
+        # sent before, or _apply_speed discards an unchanged one, and send
+        # the wanted speed. No later request may be scheduled before
+        # print_time either, nor one still queued from before the reconnect:
+        # it would reach the mcu late ("Timer too close").
+        self.last_fan_value = self.last_req_value = 0.
+        mcu = self.mcu_fan.get_mcu()
+        systime = self.printer.get_reactor().monotonic()
+        print_time = mcu.estimated_print_time(systime) + RECONNECT_RESEND_TIME
+        self.gcrq.next_min_flush_time = max(self.gcrq.next_min_flush_time,
+                                            print_time)
+        self.set_speed(self.wanted_value, print_time)
+    def _note_sent_speed(self, value):
+        # MUON: MCU_pwm drops a command for a disconnected mcu, so status
+        # keeps the last speed that was really sent
+        if not getattr(self.mcu_fan.get_mcu(), "non_critical_disconnected",
+                       False):
+            self.last_req_value = value
     def _apply_speed(self, print_time, value):
-        value = float(value)
+        value = self.wanted_value = float(value)
         if value < self.off_below:
             value = 0.
         value = max(0., min(self.max_power, value * self.max_power))
@@ -61,11 +93,12 @@ class Fan:
         if (value and self.kick_start_time
             and (not self.last_fan_value or value - self.last_fan_value > .5)):
             # Run fan at full speed for specified kick_start_time
-            self.last_req_value = value
+            self._note_sent_speed(value)
             self.last_fan_value = self.max_power
             self.mcu_fan.set_pwm(print_time, self.max_power)
             return "repeat", print_time + self.kick_start_time
-        self.last_fan_value = self.last_req_value = value
+        self.last_fan_value = value
+        self._note_sent_speed(value)
         self.mcu_fan.set_pwm(print_time, value)
     def set_speed(self, value, print_time=None):
         self.gcrq.send_async_request(value, print_time)
