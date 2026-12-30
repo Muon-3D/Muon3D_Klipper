@@ -54,7 +54,8 @@ import sys
 import tempfile
 import time
 
-SKIP_DEFAULT = 'TPU,TPU-90A,TPU-95A,TPE,FLEX'
+# Part of a name is enough: TPU-95A, 'TPU 85A' and TPU-AMS are all TPU
+SKIP_DEFAULT = 'TPU,TPE,FLEX,PEBA'
 # Longest PA_TEST_END waits for the child, and longest a child that nobody
 # waits for (it shares the CPU with a running print) may live.
 WAIT_LIMIT = 5.
@@ -374,6 +375,9 @@ def fit_curve(segs, default_pa, cfg):
         lanes.append((r['mean'], r['lag'], g, r['lag'] / g,
                       1. if r['passed'] else .5, r['passed']))
     out = {'ok': False, 'lanes': [l[0] for l in lanes], 'scale': None}
+    if default_pa == 0.:
+        out['reason'] = 'pressure advance is off in the slicer'
+        return out
     if not lanes:
         out['reason'] = 'no usable lane'
         return out
@@ -381,8 +385,8 @@ def fit_curve(segs, default_pa, cfg):
              / sum(w * g * g for _, _, g, _, w, _ in lanes))
     spread = max(abs(l[3] / scale - 1.) for l in lanes)
     out.update(scale=round(scale, 5), spread=round(spread, 3))
-    if len(lanes) == 1 and not lanes[0][5]:
-        out['reason'] = 'one lane, and it failed a check'
+    if not any(l[5] for l in lanes):
+        out['reason'] = 'no lane passed all its checks'
     elif spread > cfg['curve_max_spread']:
         out['reason'] = 'the lanes disagree by %.0f %%' % (100. * spread,)
     elif not cfg['curve_scale_min'] <= scale <= cfg['curve_scale_max']:
@@ -780,6 +784,10 @@ class PALineTest:
             pass
 
     def _set_pa(self, gcmd, pa):
+        # A curve in use ignores the default when it comes from the file
+        clear = getattr(self._extruder_stepper(), 'clear_pa_curve', None)
+        if clear is not None:
+            clear()
         self.printer.lookup_object('gcode').run_script_from_command(
             'SET_PRESSURE_ADVANCE ADVANCE=%.4f' % (pa,))
 
@@ -864,7 +872,7 @@ class PALineTest:
             s['default_pa'] = self.default_pa_table[material]
         if mode == 'off':
             s['skip'] = 'mode_off'
-        elif material in self.skip:
+        elif any(m in material for m in self.skip):
             s['skip'] = 'material_skipped'
         if self.session is not None and self.session.get('collector'):
             self.session['collector'].stop_collecting()

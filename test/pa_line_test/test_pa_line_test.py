@@ -737,7 +737,10 @@ def test_curve_refused():
             ([], .05, 'no usable lane'),
             ([lane(5., .0364), lane(9., .0261, ['wrong_way_settled'])], .0525,
              'wrong way'),
-            ([lane(9., .0261, ['halves_disagree'])], .0525, 'one lane'),
+            ([lane(9., .0261, ['halves_disagree'])], .0525, 'no lane passed'),
+            ([lane(5., .094, ['harmonic_ratio']),
+              lane(9., .055, ['halves_disagree'])], .0625, 'no lane passed'),
+            ([lane(5., .0364), lane(9., .0261)], 0., 'off in the slicer'),
             ([lane(5., .020), lane(9., .06)], .0525, 'disagree'),
             ([lane(5., .0364), lane(9., .0261)], .15, 'too far'),
             ([lane(5., .0364), lane(9., .0261)], .02, 'too far'),
@@ -827,6 +830,27 @@ def test_curve_falls_back_to_the_default():
             printer, t, end, idx, files, calls = curve_e2e(**opts)
         assert not calls and idx[0]['pa_source'] == 'default', (opts, idx)
         assert printer.scripts[-1] == DEFAULT, printer.scripts
+
+
+def test_the_fallback_removes_a_curve():
+    cleared = []
+
+    def setup(t, printer):
+        es = printer.toolhead.get_extruder().extruder_stepper
+        es.clear_pa_curve = lambda: cleared.append(len(printer.scripts))
+    printer, t, end, idx, files = e2e(setup=setup)
+    # before the 0.001 at the start, and before the default at the end
+    assert cleared == [0, 1] and printer.scripts[-1] == DEFAULT, cleared
+
+
+def test_flexible_materials_are_skipped():
+    for name, skipped in (('TPU', 1), ('tpu 85a', 1), ('TPU-AMS', 1),
+                          ('TPE', 1), ('PEBA', 1), ('PETG', 0), ('PLA', 0)):
+        samples, moves, pdir, floor = fixture('petg_free_t24_purge2')
+        printer = E2EPrinter(samples, moves)
+        t = pa.PALineTest(Config(printer, {'mode': 'apply'}))
+        t.cmd_PA_TEST_BEGIN(Gcmd({'MATERIAL': name, 'DEFAULT_PA': '0.05'}))
+        assert (t.session['skip'] == 'material_skipped') == bool(skipped), name
 
 
 if __name__ == '__main__':

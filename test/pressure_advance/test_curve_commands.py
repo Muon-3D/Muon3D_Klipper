@@ -129,6 +129,13 @@ class CurveCommands(unittest.TestCase):
                   (.01, .1, 9., 3.), (float('nan'), .1, 3., 20.)):
             with self.assertRaises(ValueError):
                 self.es.set_pa_curve(*c)
+        class CommandError(Exception):
+            pass
+        bad = Gcmd(BASE='nan', SLOPE='.1')
+        bad.error = CommandError
+        with self.assertRaises(CommandError):
+            self.es.cmd_SET_PRESSURE_ADVANCE_CURVE(bad)
+        self.assertEqual(self.es.pa_curve.base, .0157)
 
 
 if __name__ == '__main__':

@@ -225,7 +225,10 @@ class ExtruderStepper:
                                     minval=0.)
         if self.pa_curve is not None and gcmd.get('DEFAULT_PA', None) is None:
             default_pa = self.pa_curve.default_pa
-        self.set_pa_curve(base, slope, flow_min, flow_max, default_pa)
+        try:
+            self.set_pa_curve(base, slope, flow_min, flow_max, default_pa)
+        except ValueError as e:
+            raise gcmd.error(str(e))
         curve = self.pa_curve
         gcmd.respond_info(
             "pressure_advance curve: %.4f at %g, %.4f at 10, %.4f at %g mm3/s"
